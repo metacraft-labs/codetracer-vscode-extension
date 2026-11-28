@@ -143,19 +143,22 @@ lint)
 lane)
 	ensure_built
 	check_runtime
-	lane="${S}/lanes/vscode.lane.yaml"
-	if [ -n "${CT_SCENARIO_PACK:-}" ] || [ -n "${CODETRACER_DIR:-}" ]; then
-		# The lane names the sibling's pack by a relative path: write a copy
-		# whose pack and scenarios are absolute.
-		mkdir -p "${build_dir}/scenario-lanes"
-		python3 - "${lane}" "${pack}" "${build_dir}/scenario-lanes/vscode.lane.yaml" <<'PY'
-import os, re, sys
-src, pack, out = sys.argv[1:]
+	# The lane file names the pack, the scenarios and the arm by paths relative
+	# to this checkout (the arm as build/scenario-arm). Run a copy whose pack
+	# and scenarios are absolute and whose backend is the arm `build` staged in
+	# this build directory: with CT_SCENARIO_BUILD elsewhere, the lane file's
+	# own backend would run whatever arm ./build holds.
+	mkdir -p "${build_dir}/scenario-lanes"
+	python3 - "${S}/lanes/vscode.lane.yaml" "${pack}" "${build_dir}/scenario-lanes/vscode.lane.yaml" "${backend}" <<'PY'
+import json, os, re, sys
+src, pack, out, backend = sys.argv[1:]
 base = os.path.dirname(os.path.abspath(src))
 lines = []
 for line in open(src):
     if line.startswith("pack:"):
         line = f"pack: {pack}\n"
+    elif line.startswith("backend:"):
+        line = f"backend: {json.dumps(backend)}\n"
     else:
         m = re.match(r"^(\s*-\s+)(\S+\.yaml)\s*$", line)
         if m:
@@ -163,9 +166,7 @@ for line in open(src):
     lines.append(line)
 open(out, "w").writelines(lines)
 PY
-		lane="${build_dir}/scenario-lanes/vscode.lane.yaml"
-	fi
-	"${bin}/dvs" lane "${lane}" --build "${build_dir}"
+	"${bin}/dvs" lane "${build_dir}/scenario-lanes/vscode.lane.yaml" --build "${build_dir}"
 	;;
 run)
 	scenario="${2:?usage: scenarios.sh run <scenario.yaml> [dvs run args]}"

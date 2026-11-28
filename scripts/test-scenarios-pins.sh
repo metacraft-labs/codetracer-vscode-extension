@@ -11,7 +11,10 @@
 #   2. DemoVideoScript one commit off its pin: `build` exits 3 naming it and its pin;
 #   3. the same for DemoVideoScript-WebDriverIO;
 #   4. CONTROL: with DVS_ROOT naming the off-pin checkout, `build` goes ahead
-#      with a warning (so 2 is the check refusing, not the build failing).
+#      with a warning (so 2 is the check refusing, not the build failing);
+#   5. with CT_SCENARIO_BUILD elsewhere, `lane` runs the arm staged there: the
+#      lane the runner is handed names that build directory's arm, not the
+#      checkout's ./build (whose arm may be any older one).
 # SCENARIOS_SH=<path> runs the checks against another copy of the script.
 # Each check is a condition string that check() evaluates later, so its
 # variables are quoted on purpose.
@@ -36,7 +39,8 @@ mk "${ws}/DemoVideoScript-WebDriverIO" src/main.ts
 printf 'DemoVideoScript=%s\nDemoVideoScript-WebDriverIO=%s\n' \
 	"$(g "${ws}/DemoVideoScript" rev-parse HEAD)" "$(g "${ws}/DemoVideoScript-WebDriverIO" rev-parse HEAD)" \
 	>"${ext}/.github/sibling-repos"
-printf '#!/bin/sh\n' >"${ws}/dvs-stand-in"
+# the runner: records what it was asked to run
+printf '#!/bin/sh\n[ "$1" = lane ] && cp "$2" "%s/lane-ran.yaml"\nexit 0\n' "${ws}" >"${ws}/dvs-stand-in"
 chmod +x "${ws}/dvs-stand-in"
 build() { (cd "${ext}" && env -u DVS_ROOT -u DVS_WEBDRIVERIO_ROOT DVS_BIN="${ws}/dvs-stand-in" "$@" bash scripts/scenarios.sh build) >"${ws}/out" 2>&1; }
 advance() { echo two >>"$1/$2"; g "$1" commit -qam two; }
@@ -59,5 +63,17 @@ back "${ws}/DemoVideoScript"
 advance "${ws}/DemoVideoScript-WebDriverIO" src/main.ts
 rc=0; build || rc=$?
 check "DemoVideoScript-WebDriverIO off its pin: build exits 3" '[ ${rc} = 3 ]'
+back "${ws}/DemoVideoScript-WebDriverIO"
+
+# what `lane` checks it has before it runs
+mkdir -p "${ext}/media" "${ext}/out" "${ext}/test/scenarios/lanes"
+touch "${ext}/media/vscode_panel.js" "${ext}/media/vscode_host.js" "${ext}/out/extension.js" "${ws}/stage"
+cp "${here}/test/scenarios/lanes/vscode.lane.yaml" "${ext}/test/scenarios/lanes/"
+rc=0; (cd "${ext}" && env -u DVS_ROOT -u DVS_WEBDRIVERIO_ROOT DVS_BIN="${ws}/dvs-stand-in" \
+	CT_SCENARIO_STAGE="${ws}/stage" CT_SCENARIO_BUILD="${ws}/elsewhere" bash scripts/scenarios.sh lane) >"${ws}/out" 2>&1 || rc=$?
+[ ${rc} = 0 ] || cat "${ws}/out"
+check "lane: the runner runs the arm staged in CT_SCENARIO_BUILD" \
+	'grep -q "^backend: .*${ws}/elsewhere/scenario-arm/src/main.ts" "${ws}/lane-ran.yaml"'
+
 [ "${fail}" = 0 ] && echo "scenario pins: ok"
 exit "${fail}"
