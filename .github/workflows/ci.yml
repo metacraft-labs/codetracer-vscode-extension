@@ -443,6 +443,14 @@ jobs:
       # step) builds the backend's debug binaries with `just build` instead,
       # which bake the build's wall-clock time.
 
+      # The JavaScript recorder: the vscode scenario lane records JavaScript
+      # programs (value-origin/javascript-canonical). Missing, the job fails
+      # here rather than leaving those scenarios to fail as an environment gap.
+      - name: Build codetracer-js-recorder
+        run: |
+          cd ../codetracer-js-recorder
+          nix build -L ".#default" -o result-js-recorder
+
       - name: Build codetracer-ruby-recorder
         run: |
           if [ -d ../codetracer-ruby-recorder ]; then
@@ -539,6 +547,10 @@ jobs:
           # "Record test traces" step.
           # rr is resolved later in the "Record test traces" step (which
           # enters the rr-backend dev shell) and symlinked into COMBINED_BIN.
+          # Symlink codetracer-js-recorder for JavaScript recording.
+          JS_REC_SRC="$(realpath ../codetracer-js-recorder/result-js-recorder/bin/codetracer-js-recorder)"
+          ln -sf "$JS_REC_SRC" "$COMBINED_BIN/codetracer-js-recorder"
+          echo "codetracer-js-recorder: $JS_REC_SRC"
           # Symlink codetracer-ruby-recorder for Ruby recording.
           RUBY_REC_SRC="$(realpath ../codetracer-ruby-recorder/result-ruby-recorder/bin/codetracer-ruby-recorder 2>/dev/null || true)"
           if [ -x "$RUBY_REC_SRC" ]; then
@@ -779,6 +791,62 @@ jobs:
 
       - name: Run value-origin integration tests
         run: dev-exec just test-wdio-value-origin
+
+      # The vscode scenario lane (test/scenarios/lanes/vscode.lane.yaml): the
+      # runner (DemoVideoScript) and the arm (DemoVideoScript-WebDriverIO) at
+      # the revisions .github/sibling-repos pins, cloned beside this checkout;
+      # scripts/scenarios.sh refuses to build from any other revision.
+      - name: Read the scenario lane's pins
+        id: scenario-pins
+        if: ${{ !cancelled() }}
+        run: |
+          pin() { sed -n "s/^$1=\([0-9a-f]\{40\}\).*/\1/p" .github/sibling-repos; }
+          echo "dvs=$(pin DemoVideoScript)" >> "$GITHUB_OUTPUT"
+          echo "arm=$(pin DemoVideoScript-WebDriverIO)" >> "$GITHUB_OUTPUT"
+
+      - name: Clone DemoVideoScript at its pin
+        if: ${{ !cancelled() && steps.scenario-pins.outcome == 'success' }}
+        uses: metacraft-labs/metacraft-github-actions/clone-repo@dev
+        with:
+          repo: metacraft-labs/DemoVideoScript
+          ref: ${{ steps.scenario-pins.outputs.dvs }}
+          path: ${{ github.workspace }}/../DemoVideoScript
+          gh-token: ${{ steps.app-token.outputs.token }}
+
+      - name: Clone DemoVideoScript-WebDriverIO at its pin
+        if: ${{ !cancelled() && steps.scenario-pins.outcome == 'success' }}
+        uses: metacraft-labs/metacraft-github-actions/clone-repo@dev
+        with:
+          repo: metacraft-labs/DemoVideoScript-WebDriverIO
+          ref: ${{ steps.scenario-pins.outputs.arm }}
+          path: ${{ github.workspace }}/../DemoVideoScript-WebDriverIO
+          gh-token: ${{ steps.app-token.outputs.token }}
+
+      # The scenarios' stage program comes from the codetracer sibling, built in
+      # its own dev shell (codetracer: `just scenario-build stage`).
+      - name: Build the scenario stage (ct-scenario-stage)
+        id: scenario-stage
+        if: ${{ !cancelled() && steps.scenario-pins.outcome == 'success' }}
+        run: |
+          cd ../codetracer
+          nix develop ".?submodules=1" --accept-flake-config --command just scenario-build stage
+
+      - name: Run the vscode scenario lane
+        if: ${{ !cancelled() && steps.scenario-stage.outcome == 'success' }}
+        timeout-minutes: 180
+        env:
+          CT_BIN: ${{ github.workspace }}/.ct-bin/ct
+        run: |
+          export PATH="$GITHUB_WORKSPACE/.ct-bin:$PATH"
+          dev-exec just scenario-build
+          dev-exec just scenario-lane
+
+      - name: Upload the failed scenario runs
+        if: failure()
+        uses: metacraft-labs/DemoVideoScript/.github/actions/upload-failed-runs@e820c78f2a81c6d044ba2cfeafdef85aae1918fd
+        with:
+          build-dir: build
+          name: scenario-runs-vscode
 
       - name: Upload diagnostics on failure
         if: failure()
