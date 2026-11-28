@@ -57,9 +57,39 @@ require() {
 	fi
 }
 
+# The revision .github/sibling-repos pins a sibling at.
+pin_of() {
+	sed -n "s/^$1=\([0-9a-f]\{40\}\).*/\1/p" "${root}/.github/sibling-repos"
+}
+
+# A sibling checkout must be at its pin: a runner or arm built from another
+# revision tests something other than what the lane pins. A checkout named
+# explicitly (DVS_ROOT, DVS_WEBDRIVERIO_ROOT) is the override: it may be at
+# another revision, and the build says so loudly.
+check_pin() {
+	local name="$1" dir="$2" override="$3" pin head
+	pin="$(pin_of "${name}")"
+	if [ -z "${pin}" ]; then
+		echo "scenarios: .github/sibling-repos pins no ${name}" >&2
+		exit 2
+	fi
+	head="$(git -C "${dir}" rev-parse HEAD 2>/dev/null || echo "not a git checkout")"
+	[ "${head}" = "${pin}" ] && return 0
+	if [ -n "${override}" ]; then
+		echo "scenarios: WARNING: ${name} at ${dir} is at ${head}, not the pinned ${pin}." >&2
+		echo "scenarios: WARNING: building from it because ${override} names it; this run does not test the lane's pins." >&2
+		return 0
+	fi
+	echo "scenarios: ${name} at ${dir} is at ${head}, but .github/sibling-repos pins ${pin}." >&2
+	echo "scenarios: check it out at the pin, or name another checkout with ${4} to build from it anyway." >&2
+	exit 3
+}
+
 build() {
 	require "DemoVideoScript" "${dvs_root}/src/dvs.nim"
 	require "DemoVideoScript-WebDriverIO" "${arm_root}/src/main.ts"
+	check_pin DemoVideoScript "${dvs_root}" "${DVS_ROOT:+DVS_ROOT}" DVS_ROOT
+	check_pin DemoVideoScript-WebDriverIO "${arm_root}" "${DVS_WEBDRIVERIO_ROOT:+DVS_WEBDRIVERIO_ROOT}" DVS_WEBDRIVERIO_ROOT
 	require "webdriverio (node_modules: npm ci)" "${root}/node_modules/webdriverio"
 	require "wdio-vscode-service (node_modules: npm ci)" "${root}/node_modules/wdio-vscode-service"
 	mkdir -p "${bin}"

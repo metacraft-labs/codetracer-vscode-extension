@@ -1,0 +1,5 @@
+# The scenario lane (scripts/scenarios.sh) builds the runner from DemoVideoScript and
+# stages the arm from DemoVideoScript-WebDriverIO, both sibling checkouts; pinned to an
+# exact commit, which `scripts/scenarios.sh build` checks.
+DemoVideoScript=e820c78f2a81c6d044ba2cfeafdef85aae1918fd  # DemoVideoScript@agents: a settle that reaches its cap says what the backend last saw
+DemoVideoScript-WebDriverIO=85b4891cc228594562186b6b0aba08b27761247b  # DemoVideoScript-WebDriverIO@agents: report a page still changing at the settle timeout

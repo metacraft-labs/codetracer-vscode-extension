@@ -297,6 +297,10 @@ test-prepare-wdio-codetracer-bin:
 test-record-test-traces:
     bash scripts/test-record-test-traces.sh
 
+# The scenario lane builds only from the runner and arm .github/sibling-repos pins.
+test-scenario-pins:
+    bash scripts/test-scenarios-pins.sh
+
 prepare-wdio-value-origin-fixtures:
     scripts/prepare-wdio-fixtures.sh value-origin
 
@@ -366,7 +370,7 @@ test-wdio: prepare-wdio-fixtures
     just _xvfb-run "npx wdio run wdio.conf.ts"
 
 # Run every repo-local test/check entrypoint; full WDIO needs siblings/fixtures.
-test: test-dev-shell lint compile-ts compile-wdio test-wdio-helpers test-stylus-fixture test-prepare-wdio-codetracer-bin test-record-test-traces test-vscode test-vscode-control test-wdio
+test: test-dev-shell lint compile-ts compile-wdio test-wdio-helpers test-stylus-fixture test-prepare-wdio-codetracer-bin test-record-test-traces test-scenario-pins test-vscode test-vscode-control test-wdio
 
 # Evaluate the locked development environment on every advertised platform.
 test-dev-shell:
