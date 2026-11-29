@@ -35,4 +35,8 @@ applicable:
   # codetracer's whole debugging session, the one every front-end renders
   # into a video (its stage opens the panels with `layout: split`)
   - ../../../../codetracer/src/tests/scenarios/tour/calc-debugging-session.yaml
+  # one Nim program at three altitudes (its source, the generated C, the
+  # machine code), on an rr and on an MCR recording: the Low Level Code panel
+  - ../../../../codetracer/src/tests/scenarios/tour/nim-altitude-rr.yaml
+  - ../../../../codetracer/src/tests/scenarios/tour/nim-altitude-mcr.yaml
 unsupported: []
