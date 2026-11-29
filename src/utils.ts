@@ -134,7 +134,8 @@ export type PanelKind =
   | "flow"
   | "pointList"
   | "fileTree"
-  | "requestPanel";
+  | "requestPanel"
+  | "lowLevelCode";
 
 /**
  * The HTML of one CodeTracer panel's webview.

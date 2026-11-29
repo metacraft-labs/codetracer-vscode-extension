@@ -44,6 +44,50 @@ interface HostModule {
   ): void;
   ctHostHistory(host: unknown, back: boolean): void;
   ctHostDispose(host: unknown): void;
+  ctHostSetLowLevelShown(host: unknown, shown: boolean): void;
+  ctHostOnNotice(host: unknown, listener: (message: string) => void): void;
+  ctHostShowGeneratedC(host: unknown, filePath: string, line: number): string;
+  ctHostShowDisassembly(host: unknown): void;
+  ctHostInstructionStep(host: unknown, operation: string): InstructionStep;
+  ctHostNimTraceBegin(
+    host: unknown,
+    action: NimTraceAction,
+    filePath: string,
+    line: number,
+    column: number,
+    text: string
+  ): NimTraceStart;
+  ctHostNimTraceAnswered(output: string): boolean;
+  ctHostNimTraceSettle(
+    host: unknown,
+    output: string,
+    exists: (filePath: string) => boolean
+  ): { tracePath: string; message: string };
+  ctHostNimTraceFail(host: unknown, noTool: boolean, detail: string): string;
+}
+
+/**
+ * A step pressed while the Low Level Code panel has the focus
+ * (`LowLevelCodeVM.instructionStepRequest`): the DAP request that steps by
+ * instruction when the engine does (`offered`), else the words that say it
+ * goes by line.
+ */
+export interface InstructionStep {
+  offered: boolean;
+  command: string;
+  args: Record<string, unknown>;
+  note: string;
+}
+
+/** What a Nim compile-time trace traces (`nim_tracing_vm.NimTraceAction`). */
+export type NimTraceAction = "macro" | "static-block" | "constant";
+
+/** A Nim trace started (`ok`: the line to type to nimsuggest), or why not. */
+export interface NimTraceStart {
+  ok: boolean;
+  command: string;
+  line: number;
+  message: string;
 }
 
 /** One line of the flow, as VS Code draws it after the line. */
@@ -288,6 +332,63 @@ export function addToScratchpad(
 export function moveInHistory(back: boolean): void {
   mod?.ctHostHistory(host, back);
 }
+
+/** A Low Level Code panel is open (or the last one closed). */
+export function setLowLevelShown(shown: boolean): void {
+  mod?.ctHostSetLowLevelShown(host, shown);
+}
+
+/** Where the host says what a Low Level Code gesture could not do. */
+export function onNotice(listener: (message: string) => void): void {
+  mod?.ctHostOnNotice(host, listener);
+}
+
+/**
+ * View Generated C Source at `filePath`:`line` (1-based): the C the Nim
+ * compiler generated for it, in the Low Level Code panel. "" when it is
+ * shown, else why not.
+ */
+export function showGeneratedC(filePath: string, line: number): string {
+  if (!mod) {
+    return "the CodeTracer session host is not loaded";
+  }
+  return mod.ctHostShowGeneratedC(host, filePath, line);
+}
+
+/** View Disassembly: the stop's machine code in the Low Level Code panel. */
+export function showDisassembly(): void {
+  mod?.ctHostShowDisassembly(host);
+}
+
+/** The request a step (`debugger.step-over`, …) sends from the Low Level Code panel. */
+export function instructionStep(operation: string): InstructionStep {
+  if (!mod) {
+    return { offered: false, command: "", args: {}, note: "" };
+  }
+  return mod.ctHostInstructionStep(host, operation);
+}
+
+/** The Nim compile-time tracing the host decides (`nim_tracing_vm`). */
+export const nimTrace = {
+  begin(action: NimTraceAction, filePath: string, line: number, column: number, text: string): NimTraceStart {
+    if (!mod) {
+      return { ok: false, command: "", line, message: "the CodeTracer session host is not loaded" };
+    }
+    return mod.ctHostNimTraceBegin(host, action, filePath, line, column, text);
+  },
+  answered(output: string): boolean {
+    return mod ? mod.ctHostNimTraceAnswered(output) : false;
+  },
+  settle(output: string, exists: (filePath: string) => boolean): { tracePath: string; message: string } {
+    if (!mod) {
+      return { tracePath: "", message: "the CodeTracer session host is not loaded" };
+    }
+    return mod.ctHostNimTraceSettle(host, output, exists);
+  },
+  fail(noTool: boolean, detail: string): string {
+    return mod ? mod.ctHostNimTraceFail(host, noTool, detail) : detail;
+  },
+};
 
 export function sessionHostAvailable(): boolean {
   return mod !== undefined;

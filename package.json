@@ -37,7 +37,8 @@
     "onWebviewPanel:codetracer.flow",
     "onWebviewPanel:codetracer.pointList",
     "onWebviewPanel:codetracer.fileTree",
-    "onWebviewPanel:codetracer.requestPanel"
+    "onWebviewPanel:codetracer.requestPanel",
+    "onWebviewPanel:codetracer.lowLevelCode"
   ],
   "main": "./out/extension.js",
   "contributes": {
@@ -81,6 +82,11 @@
             "VS Code's Explorer is the file tree; CodeTracer opens no Files panel."
           ],
           "description": "Which file tree a CodeTracer debug session shows: CodeTracer's Files panel, or VS Code's own Explorer."
+        },
+        "codetracer.nimsuggestPath": {
+          "type": "string",
+          "default": "",
+          "description": "The trace-enabled nimsuggest (codetracer-nim's) that traces Nim macros and static blocks. Empty: $CODETRACER_NIMSUGGEST, else nimsuggest on the PATH."
         }
       }
     },
@@ -350,6 +356,46 @@
         "title": "History Forward",
         "category": "CodeTracer",
         "icon": "$(arrow-right)"
+      },
+      {
+        "command": "ct-vscode.openLowLevelCode",
+        "title": "Open Low Level Code Panel",
+        "category": "CodeTracer"
+      },
+      {
+        "command": "ct-vscode.viewGeneratedCSource",
+        "title": "View Generated C Source",
+        "category": "CodeTracer"
+      },
+      {
+        "command": "ct-vscode.viewDisassembly",
+        "title": "View Disassembly",
+        "category": "CodeTracer"
+      },
+      {
+        "command": "ct-vscode.stepOverInstruction",
+        "title": "Step Over (by instruction in the Low Level Code panel)",
+        "category": "CodeTracer"
+      },
+      {
+        "command": "ct-vscode.stepIntoInstruction",
+        "title": "Step Into (by instruction in the Low Level Code panel)",
+        "category": "CodeTracer"
+      },
+      {
+        "command": "ct-vscode.stepBackInstruction",
+        "title": "Step Back (by instruction in the Low Level Code panel)",
+        "category": "CodeTracer"
+      },
+      {
+        "command": "ct-vscode.traceMacroAtCursor",
+        "title": "Nim: Trace Macro at Cursor",
+        "category": "CodeTracer"
+      },
+      {
+        "command": "ct-vscode.traceStaticBlockAtCursor",
+        "title": "Nim: Trace Static Block at Cursor",
+        "category": "CodeTracer"
       }
     ],
     "menus": {
@@ -383,6 +429,26 @@
           "command": "ct-vscode.showValueOrigin",
           "when": "codetracer:active",
           "group": "codetracerSpecific"
+        },
+        {
+          "command": "ct-vscode.viewGeneratedCSource",
+          "when": "codetracer:active && resourceExtname == .nim",
+          "group": "codetracerLowLevel"
+        },
+        {
+          "command": "ct-vscode.viewDisassembly",
+          "when": "codetracer:active",
+          "group": "codetracerLowLevel"
+        },
+        {
+          "command": "ct-vscode.traceMacroAtCursor",
+          "when": "codetracer:active && resourceExtname == .nim",
+          "group": "codetracerNimTracing"
+        },
+        {
+          "command": "ct-vscode.traceStaticBlockAtCursor",
+          "when": "codetracer:active && resourceExtname == .nim",
+          "group": "codetracerNimTracing"
         }
       ],
       "debug/variables/context": [
@@ -421,6 +487,45 @@
         "command": "workbench.action.debug.stepBack",
         "key": "shift+f10",
         "when": "codetracer:active && inDebugMode && debugState == 'stopped'"
+      },
+      {
+        "command": "ct-vscode.traceMacroAtCursor",
+        "key": "ctrl+k t m",
+        "mac": "cmd+k t m",
+        "when": "codetracer:active && editorTextFocus"
+      },
+      {
+        "command": "ct-vscode.traceStaticBlockAtCursor",
+        "key": "ctrl+k t s",
+        "mac": "cmd+k t s",
+        "when": "codetracer:active && editorTextFocus"
+      },
+      {
+        "command": "ct-vscode.viewGeneratedCSource",
+        "key": "ctrl+k g c",
+        "mac": "cmd+k g c",
+        "when": "codetracer:active"
+      },
+      {
+        "command": "ct-vscode.viewDisassembly",
+        "key": "ctrl+k g d",
+        "mac": "cmd+k g d",
+        "when": "codetracer:active"
+      },
+      {
+        "command": "ct-vscode.stepOverInstruction",
+        "key": "f10",
+        "when": "codetracer:active && activeWebviewPanelId == 'codetracer.lowLevelCode' && inDebugMode && debugState == 'stopped'"
+      },
+      {
+        "command": "ct-vscode.stepIntoInstruction",
+        "key": "f11",
+        "when": "codetracer:active && activeWebviewPanelId == 'codetracer.lowLevelCode' && inDebugMode && debugState == 'stopped'"
+      },
+      {
+        "command": "ct-vscode.stepBackInstruction",
+        "key": "shift+f10",
+        "when": "codetracer:active && activeWebviewPanelId == 'codetracer.lowLevelCode' && inDebugMode && debugState == 'stopped'"
       }
     ],
     "viewsContainers": {

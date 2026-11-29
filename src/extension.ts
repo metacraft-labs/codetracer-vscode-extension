@@ -11,6 +11,7 @@ import {
   registerPanelSerializers,
 } from "./initPanels";
 import * as sessionHost from "./sessionHost";
+import { traceNimAtCaret } from "./nimTrace";
 import { activePanels } from "./panelManager";
 import { MarketingListener, makeVsCodeDispatcher, DEFAULT_MARKETING_PORT } from "./marketing_listener";
 import * as utils from "./utils";
@@ -1374,6 +1375,9 @@ async function reinitCommands(context: vscode.ExtensionContext) {
     registerHostFlowDecorations(context);
     // The source editor role is always VS Code's editor: a file opened in
     // CodeTracer's file tree opens there.
+    sessionHost.onNotice((message) => {
+      void vscode.window.showWarningMessage(message);
+    });
     sessionHost.onOpenFile(async (filePath) => {
       try {
         const doc = await vscode.workspace.openTextDocument(filePath);
@@ -1450,6 +1454,10 @@ async function reinitCommands(context: vscode.ExtensionContext) {
     stub('ct-vscode.addTracepoint');
     stub('ct-vscode.historyBack');
     stub('ct-vscode.historyForward');
+    stub('ct-vscode.viewGeneratedCSource');
+    stub('ct-vscode.viewDisassembly');
+    stub('ct-vscode.traceMacroAtCursor');
+    stub('ct-vscode.traceStaticBlockAtCursor');
     // Value Origin Tracking (M6): the command is *always* contributed in
     // package.json so the verification suite finds it after activation,
     // regardless of whether the Nim backend has finished loading. When the
@@ -1530,6 +1538,93 @@ async function reinitCommands(context: vscode.ExtensionContext) {
     // jump history (SDF-AREQ8 keeps VS Code's own toolbar).
     register('ct-vscode.historyBack', () => sessionHost.moveInHistory(true));
     register('ct-vscode.historyForward', () => sessionHost.moveInHistory(false));
+
+    // The Low Level Code panel. View Generated C Source: the C the Nim
+    // compiler generated for the caret's line, from the recording; View
+    // Disassembly: the stop's machine code. Either opens the panel beside
+    // the source and leaves the keyboard in the editor.
+    register('ct-vscode.viewGeneratedCSource', () => {
+      const ed = vscode.window.activeTextEditor;
+      const why = sessionHost.showGeneratedC(ed?.document.uri.fsPath ?? "", (ed?.selection.active.line ?? -1) + 1);
+      if (why) {
+        vscode.window.showWarningMessage(why);
+        return;
+      }
+      openPanel(context, "lowLevelCode");
+    });
+    register('ct-vscode.viewDisassembly', () => {
+      sessionHost.showDisassembly();
+      openPanel(context, "lowLevelCode");
+    });
+    // A step pressed while the Low Level Code panel has the focus goes by
+    // instruction when the session's engine steps so (package.json binds
+    // F10, F11 and Shift+F10 to these there), else by line, saying so.
+    const instructionStep = async (operation: string, byLine: string) => {
+      const session = vscode.debug.activeDebugSession;
+      const step = sessionHost.instructionStep(operation);
+      if (!session || session.type !== "codetracer-debug" || !step.offered) {
+        if (step.note) {
+          vscode.window.setStatusBarMessage(step.note, 4000);
+        }
+        await vscode.commands.executeCommand(byLine);
+        return;
+      }
+      const item: any = (vscode.debug as any).activeStackItem;
+      let threadId: number | undefined = item?.session?.id === session.id ? item.threadId : undefined;
+      if (threadId === undefined) {
+        const threads = await session.customRequest("threads");
+        threadId = threads?.threads?.[0]?.id;
+      }
+      // VS Code focuses the source editor at the stop the step reaches
+      // (`debug.focusEditorOnBreak`), which would make the next key step by
+      // line: the panel takes the focus back once VS Code has shown the stop.
+      const panel = activePanels().get("lowLevelCode");
+      if (panel) {
+        const refocus = vscode.debug.onDidChangeActiveStackItem(() => {
+          refocus.dispose();
+          clearTimeout(timer);
+          setTimeout(() => panel.reveal(undefined, false), 150);
+        });
+        const timer = setTimeout(() => refocus.dispose(), 30_000);
+      }
+      await session.customRequest(step.command, { ...step.args, threadId: threadId ?? 1 });
+    };
+    register('ct-vscode.stepOverInstruction', () =>
+      instructionStep("debugger.step-over", "workbench.action.debug.stepOver"));
+    register('ct-vscode.stepIntoInstruction', () =>
+      instructionStep("debugger.step-into", "workbench.action.debug.stepInto"));
+    register('ct-vscode.stepBackInstruction', () =>
+      instructionStep("debugger.reverse-step-over", "workbench.action.debug.stepBack"));
+    // Nim's compile-time code, traced from the caret: the recording opens as
+    // a debug session of its own, beside the one it was traced from.
+    const traceNim = async (action: sessionHost.NimTraceAction, label: string) => {
+      const ed = vscode.window.activeTextEditor;
+      if (!ed) {
+        vscode.window.showInformationMessage(`${label}: open a Nim file first.`);
+        return;
+      }
+      const outcome = await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title: label },
+        () => traceNimAtCaret(path.join(context.globalStorageUri.fsPath, "nim-traces"), ed, action)
+      );
+      if (!outcome.ok) {
+        vscode.window.showWarningMessage(outcome.message);
+        return;
+      }
+      const started = await vscode.debug.startDebugging(undefined, {
+        type: "codetracer-debug",
+        request: "launch",
+        name: path.basename(outcome.folder),
+        program: path.basename(ed.document.uri.fsPath),
+        cwd: path.dirname(ed.document.uri.fsPath),
+        traceFolder: outcome.folder,
+      });
+      if (!started) {
+        vscode.window.showErrorMessage(`${label}: could not open ${outcome.folder}`);
+      }
+    };
+    register('ct-vscode.traceMacroAtCursor', () => traceNim("macro", "Trace Macro Execution"));
+    register('ct-vscode.traceStaticBlockAtCursor', () => traceNim("static-block", "Trace Static Block Execution"));
   }
 
   if (miscDisposables.length === 0) {

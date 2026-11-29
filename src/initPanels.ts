@@ -33,6 +33,10 @@ const PANELS: PanelSpec[] = [
   // mirrored session. Not opened with a debug session, as on the desktop, where
   // it is not part of the default layout either (Request-Panel.md).
   { kind: "requestPanel", title: "Requests", command: "ct-vscode.openRequests" },
+  // The Low Level Code panel: the stop's machine code (View Disassembly) or,
+  // for a Nim recording, the C its compiler generated (View Generated C
+  // Source). Opened by those commands, not with a debug session.
+  { kind: "lowLevelCode", title: "Low Level Code", command: "ct-vscode.openLowLevelCode" },
 ];
 
 /** The panels a debug session opens, in this order. */

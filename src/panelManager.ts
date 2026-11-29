@@ -1,5 +1,5 @@
 import * as vscode from "vscode";
-import { attachWebview } from "./sessionHost";
+import { attachWebview, setLowLevelShown } from "./sessionHost";
 import { getPanelWebviewContent, PanelKind } from "./utils";
 
 /**
@@ -39,9 +39,16 @@ export function adoptPanel(
     served.dispose();
     if (panels.get(kind) === panel) {
       panels.delete(kind);
+      // The listing is asked for at every stop only while the panel is open.
+      if (kind === "lowLevelCode") {
+        setLowLevelShown(false);
+      }
     }
   });
   panels.set(kind, panel);
+  if (kind === "lowLevelCode") {
+    setLowLevelShown(true);
+  }
   return panel;
 }
 
