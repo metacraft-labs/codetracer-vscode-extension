@@ -129,6 +129,17 @@ const ROLES: Record<string, { affordances: string[]; properties: string[] }> = {
   option: { affordances: ["click"], properties: ["label", "selected"] },
   "context-menu": { affordances: [], properties: ["count"] },
   "menu-item": { affordances: ["click"], properties: ["label", "enabled", "shortcut"] },
+  // The window's CodeTracer debug sessions: VS Code's debug toolbar, with
+  // the session picker it shows once there are two or more.
+  "session-strip": { affordances: [], properties: ["count", "active"] },
+  "session-tab": { affordances: [], properties: ["title", "active"] },
+  "low-level-code": {
+    affordances: ["click", "focusable"],
+    properties: ["count", "sync", "stepping", "address", "focused", "pointer", "pointer-index", "error"],
+  },
+  instruction: { affordances: ["click", "context-click"],
+                 properties: ["offset", "name", "args", "source", "active", "executing", "focused"] },
+  "source-line": { affordances: [], properties: ["number", "active"] },
 };
 
 // --- the surface: the workbench ------------------------------------------------
@@ -196,6 +207,20 @@ function readWorkbench(): any {
       }, [["label", label]]));
     }
     root.children.push(tb);
+    // The debug sessions: one while the toolbar shows none to pick from;
+    // with two or more, VS Code's session picker in the toolbar lists them
+    // (its select box), the one shown selected.
+    const picker = debugBar.querySelector("select.monaco-select-box") as HTMLSelectElement | null;
+    const options = picker && vis(picker) ? Array.from(picker.options) : [];
+    const strip = node("session-strip", picker && vis(picker) ? picker : debugBar, {
+      count: options.length > 0 ? options.length : 1,
+      active: options.length > 0 ? (picker!.selectedOptions[0]?.textContent ?? "").trim() : "",
+    });
+    for (const o of options) {
+      const title = (o.textContent ?? "").trim();
+      strip.children.push({ ...node("session-tab", picker, { title, active: o.selected }, [["title", title]]) });
+    }
+    root.children.push(strip);
   }
 
   // editors: the text editor each group shows; its file is the group's active tab
@@ -497,6 +522,68 @@ function readPanel(): any {
       out.push(oc);
     }
   }
+  if (panel === "lowLevelCode") {
+    // The Low Level Code panel (views/isonim_low_level_code_view.nim): the
+    // header's statements, then the listing's rows — a source line, then
+    // the instructions generated from it.
+    const llc = document.querySelector(".low-level-code") as HTMLElement | null;
+    if (llc) {
+      const stepping = llc.querySelector(".low-level-code-stepping") as HTMLElement | null;
+      const v = node("low-level-code", llc, {
+        count: 0, focused,
+        sync: text(llc.querySelector(".low-level-code-sync")),
+        stepping: text(stepping),
+        address: text(llc.querySelector(".low-level-code-address")),
+        error: text(llc.querySelector(".low-level-code-error")),
+        pointer: "", "pointer-index": -1,
+      });
+      Object.assign(v, whole);
+      // What a user sees, not the whole listing: a generated C listing runs
+      // to thousands of rows. Past `ALL_ROWS` rows only those within a screen
+      // of the view are read, and the marked and executing rows wherever
+      // they are; `count` still counts every instruction.
+      const ALL_ROWS = 300;
+      const rows = Array.from(llc.querySelectorAll(".low-level-code-instructions > div")) as HTMLElement[];
+      const margin = Math.max(window.innerHeight, 200);
+      const windowed = rows.length > ALL_ROWS;
+      const focusedEl = document.activeElement;
+      for (const row of rows) {
+        if (windowed && !row.classList.contains("active-instruction") &&
+            !row.classList.contains("execution-pointer") &&
+            !row.classList.contains("active-source-line")) {
+          const r = row.getBoundingClientRect();
+          if (r.bottom < -margin || r.top > window.innerHeight + margin) continue;
+        }
+        if (row.classList.contains("low-level-code-source-line")) {
+          const n = parseInt(text(row.querySelector(".low-level-code-source-line-number")), 10) || 0;
+          v.children.push(node("source-line", row, { number: n, active: row.classList.contains("active-source-line") },
+                               [["number", String(n)]]));
+        } else if (row.classList.contains("low-level-code-instruction")) {
+          const offset = text(row.querySelector(".low-level-code-instruction-offset"));
+          v.children.push(node("instruction", row, {
+            offset, name: text(row.querySelector(".low-level-code-instruction-name")),
+            args: text(row.querySelector(".low-level-code-instruction-args")),
+            source: text(row.querySelector(".low-level-code-instruction-source")),
+            active: row.classList.contains("active-instruction"),
+            executing: row.classList.contains("execution-pointer"),
+            focused: !!focusedEl && (row === focusedEl || row.contains(focusedEl)),
+          }, [["offset", offset]]));
+        }
+      }
+      v.props.count = llc.querySelectorAll(".low-level-code-instructions > .low-level-code-instruction").length;
+      const pointer = llc.querySelector(".low-level-code-instruction.execution-pointer") as HTMLElement | null;
+      v.props.pointer = text(pointer?.querySelector(".low-level-code-instruction-offset"));
+      v.props["pointer-index"] = v.children.filter((c: any) => c.role === "instruction")
+        .findIndex((c: any) => c.props.executing);
+      const centre = (el: HTMLElement) => {
+        const r = el.getBoundingClientRect();
+        return { x: r.left + Math.min(r.width / 2, 40), y: r.top + r.height / 2 };
+      };
+      v.anchors = { ...(stepping && vis(stepping) ? { header: centre(stepping) } : {}),
+                    ...(pointer && vis(pointer) ? { pointer: centre(pointer) } : {}) };
+      out.push(v);
+    }
+  }
   return { panel, nodes: out };
 }
 
@@ -564,6 +651,14 @@ async function readSurface(ctx: Ctx): Promise<Node> {
       const inner = await enterContentFrame(b, host);
       if (!inner) continue;
       const got: any = await b.execute(readPanel);
+      if (process.env.CT_SCENARIO_TIMING) {
+        for (const n of got.nodes as Node[]) {
+          if (n.role !== "low-level-code") continue;
+          const marked = n.children.filter((c) => c.props.active || c.props.executing)
+            .map((c) => `${c.props.offset}${c.props.active ? "*" : ""}${c.props.executing ? ">" : ""} ${String(c.props.name).slice(0, 30)}`);
+          console.error(`[llc] ${new Date().toISOString()} count=${n.props.count} read=${n.children.length} marked=${JSON.stringify(marked.slice(0, 4))}`);
+        }
+      }
       for (const n of got.nodes as Node[]) {
         shift(n, f.x + f.cl + inner.x, f.y + f.ct + inner.y);
         root.children.push(n);
@@ -742,6 +837,7 @@ const PANES: Record<string, { command: string; kind: string; title: string }> = 
   scratchpad: { command: "ct-vscode.openScratchpad", kind: "scratchpad", title: "Scratchpad" },
   requests: { command: "ct-vscode.openRequests", kind: "requestPanel", title: "Requests" },
   "terminal-output": { command: "ct-vscode.openTerminalOutput", kind: "terminalOutput", title: "Terminal" },
+  "low-level-code": { command: "ct-vscode.openLowLevelCode", kind: "lowLevelCode", title: "Low Level Code" },
 };
 
 async function waitFor<T>(what: string, f: () => Promise<T | undefined | false>, timeoutMs: number): Promise<T> {
@@ -796,7 +892,11 @@ async function openRecording(ctx: Ctx, launched: any, args: Record<string, unkno
   await waitFor("the workbench did not draw", async () => (await b.$(".monaco-workbench")).isExisting(), 120_000);
 
   const folder: string = launched.recording;
-  const isRr = fs.existsSync(path.join(folder, "rr"));
+  // A native recording replays through the replay worker: an rr one (its
+  // `rr/` folder) and an MCR one (its `trace.ct` with the MCR replay's
+  // sidecars beside it), which the worker hands to `ct-mcr debugserver`.
+  const isRr = fs.existsSync(path.join(folder, "rr")) ||
+    ["trace.ct.bootstrap_mode", "trace.ct.syncregions"].some((f) => fs.existsSync(path.join(folder, f)));
   await waitFor("the extension did not activate", () => b.executeWorkbench(async (vscode: any) => {
     const ext = vscode.extensions.getExtension("metacraft-labs.ct-vscode");
     if (!ext) return false;
@@ -831,10 +931,17 @@ async function openRecording(ctx: Ctx, launched: any, args: Record<string, unkno
     const s = vscode.debug.activeDebugSession;
     const threads = await s.customRequest("threads");
     const trace = await s.customRequest("stackTrace", { threadId: threads.threads[0].id, startFrame: 0, levels: 1 });
-    const file = trace?.stackFrames?.[0]?.source?.path;
+    const frame = trace?.stackFrames?.[0];
+    const file = frame?.source?.path;
     if (!file) return;
     const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(file));
-    await vscode.window.showTextDocument(doc, { preview: false, preserveFocus: false, viewColumn: 1 });
+    // at the stop's line: VS Code reveals the stop in the editor IT opened,
+    // which is not this one when the stage opened the file first
+    const line = Math.max(0, (frame.line ?? 1) - 1);
+    await vscode.window.showTextDocument(doc, {
+      preview: false, preserveFocus: false, viewColumn: 1,
+      selection: new vscode.Range(line, 0, line, 0),
+    });
   });
   await showStop();
   phase("replay stopped");
@@ -914,7 +1021,38 @@ async function openRecording(ctx: Ctx, launched: any, args: Record<string, unkno
   phase("panes open");
   // the keyboard in the source, where a user starts
   await showStop();
-  await waitFor("the stop is not drawn in an editor", () => binding.condition(ctx, "replay-idle"), 60_000);
+  try {
+    await waitFor("the stop is not drawn in an editor", () => binding.condition(ctx, "replay-idle"), 60_000);
+  } catch (e) {
+    await debugDump(ctx, "open-recording");
+    throw e;
+  }
+}
+
+/** CT_SCENARIO_DEBUG_DIR: a failed stage leaves a screenshot and the
+ *  workbench's debug state there (a stage has no recording of its own). */
+async function debugDump(ctx: Ctx, what: string): Promise<void> {
+  const dir = process.env.CT_SCENARIO_DEBUG_DIR;
+  if (!dir || !ctx.browser) return;
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    const stamp = `${what}-${Date.now()}`;
+    await ctx.browser.switchToFrame(null);
+    await ctx.browser.saveScreenshot(path.join(dir, `${stamp}.png`));
+    const state = await ctx.browser.executeWorkbench(async (vscode: any) => {
+      const s = vscode.debug.activeDebugSession;
+      let threads: unknown, frames: unknown;
+      try { threads = s && await s.customRequest("threads"); } catch (e) { threads = String(e); }
+      try {
+        frames = s && await s.customRequest("stackTrace", { threadId: (threads as any)?.threads?.[0]?.id ?? 1, startFrame: 0, levels: 3 });
+      } catch (e) { frames = String(e); }
+      return { session: s?.name, threads, frames,
+               editors: vscode.window.visibleTextEditors.map((e: any) => e.document.uri.fsPath) };
+    });
+    fs.writeFileSync(path.join(dir, `${stamp}.json`), JSON.stringify(state, null, 1));
+  } catch (e) {
+    fs.writeFileSync(path.join(dir, `${what}-dump-failed.txt`), String(e));
+  }
 }
 
 // --- the binding ------------------------------------------------------------------
@@ -932,6 +1070,13 @@ const OPERATIONS: Record<string, string> = {
   "debugger.step-out": "workbench.action.debug.stepOut",
   "debugger.continue": "workbench.action.debug.continue",
   "debugger.reverse-step-over": "workbench.action.debug.stepBack",
+  // Nim's compile-time code, traced from the caret (a debug session of its own)
+  "editor.trace-macro-at-cursor": "ct-vscode.traceMacroAtCursor",
+  "editor.trace-static-block-at-cursor": "ct-vscode.traceStaticBlockAtCursor",
+  // the Low Level Code panel
+  "view.generated-c-source": "ct-vscode.viewGeneratedCSource",
+  "view.disassembly": "ct-vscode.viewDisassembly",
+  "view.low-level-code": "ct-vscode.openLowLevelCode",
 };
 
 /** VS Code's own default keybindings for the commands above that the
@@ -982,6 +1127,10 @@ function stopChildrenOnExit(): void {
   }
 }
 
+/** How soon after the previous answer a call counts as the same observation's. */
+const REUSE_MS = 15;
+let lastRead: { tree: Node; answeredAt: number } | undefined;
+
 const binding = {
   name: "codetracer-vscode",
   roles: ROLES,
@@ -1011,7 +1160,24 @@ const binding = {
   },
 
   async surface(ctx: Ctx): Promise<Node> {
-    return await readSurface(ctx);
+    // ONE READ FOR A RUN OF BACK-TO-BACK CALLS. The runner locates every
+    // child of a role and reads each (an `instruction` predicate over a
+    // listing of a few hundred rows is several hundred calls), and the arm
+    // reads the whole surface for each; one read of VS Code descends into
+    // every panel's webview and takes seconds on a loaded host, so one
+    // observation of the Low Level Code panel took 15 minutes. A call that
+    // arrives within `REUSE_MS` of the previous call's answer is answered
+    // with the same read: such calls are one observation's. Anything
+    // separated by a pause — the runner's poll interval (25 ms), the arm's
+    // settle reads (60 ms apart), an input — reads the window again.
+    const now = Date.now();
+    if (lastRead && now - lastRead.answeredAt < REUSE_MS) {
+      lastRead.answeredAt = now;
+      return lastRead.tree;
+    }
+    const tree = await readSurface(ctx);
+    lastRead = { tree, answeredAt: Date.now() };
+    return tree;
   },
 
   async condition(ctx: Ctx, name: string): Promise<boolean | undefined> {
@@ -1051,6 +1217,9 @@ const binding = {
     if (!a) return undefined;
     if (anchor === "gutter") return a.gutter;
     if (anchor === "expander") return a.expander;
+    // the Low Level Code panel's header (its stepping note): a press there
+    // focuses the listing and moves nothing; `pointer`, the executing row
+    if (anchor === "header" || anchor === "pointer") return a[anchor];
     // the caret goes to the nearer edge of a character: a point in its first
     // third puts it before the character
     if (anchor === "text-start") return { x: a.textLeft + (a.firstChar + 0.3) * a.charWidth, y: a.midY };
