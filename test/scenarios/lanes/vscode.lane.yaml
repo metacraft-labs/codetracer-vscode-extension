@@ -1,8 +1,10 @@
 # The VS Code flavour of CodeTracer's scenarios: VS Code with this extension,
 # started through its WebDriver service, driven by DemoVideoScript-WebDriverIO's
 # arm with the extension's WebDriverIO binding (../codetracer-binding.ts). The
-# pack is codetracer's (the sibling checkout). Run from the repository root:
-# `just scenario-lane` (under Xvfb).
+# pack is codetracer's (the sibling checkout). The runner (DemoVideoScript) and
+# the arm are built from the sibling checkouts at the revisions
+# ../siblings/repro.lock pins, and CI runs this lane (ci.yml, wdio-integration).
+# Run from the repository root: `just scenario-lane` (under Xvfb).
 lane: 1
 name: vscode
 pack: ../../../../codetracer/src/tests/scenarios/pack/codetracer.pack.yaml

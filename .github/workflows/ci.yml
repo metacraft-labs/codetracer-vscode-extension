@@ -55,6 +55,12 @@ jobs:
       - name: Test trace-recording progress output
         run: dev-exec just test-record-test-traces
 
+      # The vscode scenario lane builds its runner and arm only at the
+      # revisions test/scenarios/siblings/repro.lock pins; this holds the
+      # refusal (scratch checkouts and a stand-in nim, no siblings needed).
+      - name: Test the scenario lane's sibling pin check
+        run: dev-exec just test-scenarios-sibling-pin
+
   windows-build:
     # CIP-5: windows-latest → the Windows runner class (DIY setup-node/setup-just
     # is Windows-native here).
@@ -202,6 +208,30 @@ jobs:
             codetracer-native-backend
             codetracer-ruby-recorder
             codetracer-python-recorder
+
+      # The vscode scenario lane's runner (DemoVideoScript) and arm
+      # (DemoVideoScript-WebDriverIO), run at the end of this job, come from
+      # the extension's TEST lock, test/scenarios/siblings/repro.lock, not
+      # from the `siblings:` list above: `repro develop` reads the lock of the
+      # project it runs in, and --into puts them beside this checkout, where
+      # scripts/scenarios.sh builds them and refuses any other revision.
+      # --reset reconciles a checkout a persistent runner kept from an earlier
+      # job back to the pin. Done here, while the CI token minted above is
+      # fresh: it lives one hour, and the builds and WDIO suites below can
+      # outlast it.
+      - name: Install the repro CLI (the org's pinned build)
+        uses: metacraft-labs/metacraft-github-actions/setup-reprobuild@dev
+        with:
+          gh-token: ${{ steps.app-token.outputs.token }}
+          substituters: ${{ vars.SUBSTITUTERS }}
+          trusted-public-keys: ${{ vars.TRUSTED_PUBLIC_KEYS }}
+
+      - name: Provision the scenario runner and arm at the test lock's pins
+        working-directory: test/scenarios/siblings
+        run: |
+          siblings_root="$(cd "$GITHUB_WORKSPACE/.." && pwd)"
+          repro develop --all --only=DemoVideoScript,DemoVideoScript-WebDriverIO \
+            --reset --into="$siblings_root"
 
       - name: Build codetracer (ct + db-backend binaries)
         run: |
@@ -433,6 +463,42 @@ jobs:
 
       - name: Run value-origin integration tests
         run: dev-exec just test-wdio-value-origin
+
+      # THE VSCODE SCENARIO LANE (test/scenarios/lanes/vscode.lane.yaml).
+      # It runs here, after the WDIO suites, because it needs everything this
+      # job has already built: `ct` and its recorders on PATH (.ct-bin), the
+      # replay tools, and the extension built against the codetracer sibling.
+      # A job of its own would repeat all of that on a second runner. Its
+      # runner and arm were provisioned from the test lock at the start of
+      # the job (see the step after "Setup dev env").
+      #
+      # ct-scenario-stage is codetracer's (its stage tool, compiled from its
+      # tree in its dev shell, like `just build` above compiles the panels).
+      # The runner is compiled with that shell's nim too: this repository's
+      # dev shell has none.
+      - name: Build the scenario stage tool, the runner and the staged arm
+        run: |
+          (cd ../codetracer && nix develop ".?submodules=1" --accept-flake-config --command just scenario-build stage)
+          nix develop "../codetracer?submodules=1" --accept-flake-config --command just scenario-build
+
+      - name: Lint the scenarios against codetracer's pack
+        run: dev-exec just scenario-lint
+
+      - name: Scenarios — the vscode lane
+        env:
+          CT_BIN: ${{ github.workspace }}/.ct-bin/ct
+          CODETRACER_RR_WORKER_PATH: ${{ github.workspace }}/.ct-bin/ct-native-replay
+        run: dev-exec just scenario-lane
+
+      # The action's revision is DemoVideoScript's pin in
+      # test/scenarios/siblings/repro.lock; scripts/scenarios-sibling-pin-test.sh
+      # fails when the two differ.
+      - name: Upload the failed scenario runs (vscode)
+        if: failure()
+        uses: metacraft-labs/DemoVideoScript/.github/actions/upload-failed-runs@5483ef13c8e3670ea6fae70d9f7cd6d6205678bf
+        with:
+          build-dir: build
+          name: scenario-runs-vscode
 
       - name: Upload diagnostics on failure
         if: failure()

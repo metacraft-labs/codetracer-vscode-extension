@@ -331,10 +331,13 @@ test-wdio-value-origin: prepare-wdio-value-origin-fixtures
 # CodeTracer's user-level scenarios on VS Code (test/scenarios/): the pack is
 # codetracer's, the runner DemoVideoScript's and the arm
 # DemoVideoScript-WebDriverIO's, all sibling checkouts; the binding is this
-# repository's (test/scenarios/codetracer-binding.ts). scripts/scenarios.sh
-# says what each needs. A failed run's recording is under build/scenario-runs/.
-scenario-build:
-    bash scripts/scenarios.sh build
+# repository's (test/scenarios/codetracer-binding.ts). The runner and the arm
+# must be at the revisions test/scenarios/siblings/repro.lock pins (its
+# repro.nim says how to move a pin); a checkout at another revision is
+# refused unless CT_SCENARIOS_ALLOW_OFF_PIN=1. scripts/scenarios.sh says what
+# each needs. A failed run's recording is under build/scenario-runs/.
+scenario-build *parts:
+    bash scripts/scenarios.sh build {{parts}}
 
 # Every scenario against the pack: no step may reach application code.
 scenario-lint:
@@ -348,12 +351,17 @@ scenario-lane:
 scenario-run scenario *args:
     just _xvfb-run "bash scripts/scenarios.sh run {{scenario}} {{args}}"
 
+# scripts/scenarios.sh refuses a runner or arm checkout off the test lock's
+# pins, and rebuilds one built from it (scratch checkouts, a stand-in nim).
+test-scenarios-sibling-pin:
+    bash scripts/scenarios-sibling-pin-test.sh
+
 # Run all WDIO tests
 test-wdio: prepare-wdio-fixtures
     just _xvfb-run "npx wdio run wdio.conf.ts"
 
 # Run every repo-local test/check entrypoint; full WDIO needs siblings/fixtures.
-test: test-dev-shell lint compile-ts compile-wdio test-wdio-helpers test-stylus-fixture test-prepare-wdio-codetracer-bin test-record-test-traces test-vscode test-vscode-control test-wdio
+test: test-dev-shell lint compile-ts compile-wdio test-wdio-helpers test-scenarios-sibling-pin test-stylus-fixture test-prepare-wdio-codetracer-bin test-record-test-traces test-vscode test-vscode-control test-wdio
 
 # Evaluate the locked development environment on every advertised platform.
 test-dev-shell:

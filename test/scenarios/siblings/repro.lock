@@ -1,0 +1,9 @@
+schema = "reprobuild.solved-graph-lock.v3"
+
+[lock]
+platform = "amd64-linux"
+optimal = false
+inputs_digest = "fnv1a64:8542c6ed2f79defc"
+variants = []
+packages = [{ name = "DemoVideoScript", version = "1.0.0", source = "DemoVideoScript", selection = "selected" }, { name = "DemoVideoScript-WebDriverIO", version = "1.0.0", source = "DemoVideoScript-WebDriverIO", selection = "selected" }, { name = "codetracer_vscode_scenario_siblings", version = "0.1.0", source = "codetracer_vscode_scenario_siblings", selection = "selected" }, { name = "demo_video_script", version = "0.1.0", source = "demo_video_script", selection = "selected" }, { name = "demo_video_script_webdriverio", version = "0.1.0", source = "demo_video_script_webdriverio", selection = "selected" }, { name = "nim", version = "2.0.0", source = "nim", selection = "selected" }]
+deps = [{ name = "DemoVideoScript", coord_kind = "vcs", url = "https://github.com/metacraft-labs/DemoVideoScript", revision = "5483ef13c8e3670ea6fae70d9f7cd6d6205678bf", integrity = "git-sha1:5483ef13c8e3670ea6fae70d9f7cd6d6205678bf", version = "", visibility = "public", participation = "", depends = "", tags = "" }, { name = "DemoVideoScript-WebDriverIO", coord_kind = "vcs", url = "https://github.com/metacraft-labs/DemoVideoScript-WebDriverIO", revision = "1096dcf1fa161da4723accc04c4f577a05e53918", integrity = "git-sha1:1096dcf1fa161da4723accc04c4f577a05e53918", version = "", visibility = "public", participation = "", depends = "DemoVideoScript", tags = "" }, { name = "siblings", self = "true", coord_kind = "vcs", url = "", revision = "", integrity = "blake3:02614c8c97d9c24a170b35726ee9cbba43d8a8ce41f03b5993e86b3e260e3932", version = "", visibility = "public", participation = "", depends = "DemoVideoScript,DemoVideoScript-WebDriverIO", tags = "" }]
