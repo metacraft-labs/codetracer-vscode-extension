@@ -1611,17 +1611,55 @@ async function reinitCommands(context: vscode.ExtensionContext) {
         vscode.window.showWarningMessage(outcome.message);
         return;
       }
+      const name = path.basename(outcome.folder);
+      let traced: vscode.DebugSession | undefined;
+      const watch = vscode.debug.onDidStartDebugSession((s) => {
+        if (s.configuration?.traceFolder === outcome.folder) {
+          traced = s;
+        }
+      });
       const started = await vscode.debug.startDebugging(undefined, {
         type: "codetracer-debug",
         request: "launch",
-        name: path.basename(outcome.folder),
+        name,
         program: path.basename(ed.document.uri.fsPath),
         cwd: path.dirname(ed.document.uri.fsPath),
         traceFolder: outcome.folder,
       });
-      if (!started) {
+      watch.dispose();
+      if (!started || !traced) {
         vscode.window.showErrorMessage(`${label}: could not open ${outcome.folder}`);
+        return;
       }
+      await showTracedSession(traced, name);
+    };
+    // The trace opens in front, as a new session tab does in CodeTracer.
+    // VS Code moves its focus to a session that stops only while no other
+    // session's frame has it, and its API cannot focus a session; its own
+    // session picker (Debug: Select Debug Session) can, so the trace is
+    // picked there once it has stopped, and the Debug Console the picker
+    // reveals is closed again.
+    const showTracedSession = async (session: vscode.DebugSession, name: string) => {
+      const deadline = Date.now() + 120_000;
+      while (Date.now() < deadline) {
+        try {
+          const trace = await session.customRequest("stackTrace", { threadId: 1, startFrame: 0, levels: 1 });
+          if ((trace?.stackFrames?.length ?? 0) > 0) {
+            break;
+          }
+        } catch {
+          // not stopped yet
+        }
+        await new Promise((r) => setTimeout(r, 250));
+      }
+      if (vscode.debug.activeDebugSession?.id === session.id) {
+        return;
+      }
+      await vscode.commands.executeCommand("workbench.action.quickOpen", `debug consoles ${name}`);
+      await new Promise((r) => setTimeout(r, 300));
+      await vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem");
+      await vscode.commands.executeCommand("workbench.action.closePanel");
+      await vscode.commands.executeCommand("workbench.action.focusFirstEditorGroup");
     };
     register('ct-vscode.traceMacroAtCursor', () => traceNim("macro", "Trace Macro Execution"));
     register('ct-vscode.traceStaticBlockAtCursor', () => traceNim("static-block", "Trace Static Block Execution"));
