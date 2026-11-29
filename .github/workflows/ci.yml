@@ -5,7 +5,9 @@ name: CI
 # neither pushes to `dev` nor PRs based on it ran any CI.
 on:
   push:
-    branches: [dev, main]
+    # `ci/**`: a proof run of work not yet on `dev` (the agents branch runs
+    # nothing), as codetracer's `ci/` branches are.
+    branches: [dev, main, 'ci/**']
   pull_request:
     branches: [dev, main]
 
