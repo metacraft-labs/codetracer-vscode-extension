@@ -301,6 +301,14 @@ test-record-test-traces:
 test-scenario-pins:
     bash scripts/test-scenarios-pins.sh
 
+# The scenario binding enters only the panels' webviews a request needs (counted).
+test-scenario-surface-scope:
+    node --test test/scenarios/surface-scope.test.ts
+
+# `layout: split` puts every panel in its fixed row, from any starting arrangement.
+test-scenario-split-layout:
+    node --test test/scenarios/split-layout.test.ts
+
 prepare-wdio-value-origin-fixtures:
     scripts/prepare-wdio-fixtures.sh value-origin
 
@@ -370,7 +378,7 @@ test-wdio: prepare-wdio-fixtures
     just _xvfb-run "npx wdio run wdio.conf.ts"
 
 # Run every repo-local test/check entrypoint; full WDIO needs siblings/fixtures.
-test: test-dev-shell lint compile-ts compile-wdio test-wdio-helpers test-stylus-fixture test-prepare-wdio-codetracer-bin test-record-test-traces test-scenario-pins test-vscode test-vscode-control test-wdio
+test: test-dev-shell lint compile-ts compile-wdio test-wdio-helpers test-stylus-fixture test-prepare-wdio-codetracer-bin test-record-test-traces test-scenario-pins test-scenario-surface-scope test-scenario-split-layout test-vscode test-vscode-control test-wdio
 
 # Evaluate the locked development environment on every advertised platform.
 test-dev-shell:

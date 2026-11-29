@@ -636,21 +636,57 @@ async function enterContentFrame(b: any, host: string): Promise<{ x: number; y: 
   return entry;
 }
 
-async function readSurface(ctx: Ctx): Promise<Node> {
+/** The roles each panel draws (readPanel), by the panel's `data-ct-panel`. */
+const PANEL_ROLES: Record<string, string[]> = {
+  calltrace: ["call-trace", "call"],
+  eventLog: ["event-log", "event", "event-marker"],
+  scratchpad: ["scratchpad", "scratch-entry"],
+  requestPanel: ["requests"],
+  state: ["variables", "variable", "origin-chain", "origin-hop"],
+  lowLevelCode: ["low-level-code", "source-line", "instruction"],
+};
+
+/** Per webview (its host frame's element id): the panel it was last seen to
+ *  hold. A webview keeps its panel; one that is gone is forgotten, and a new
+ *  host (a frame that was re-created) is not known until it is read. */
+const hostPanels = new Map<string, string>();
+
+/** The panels a request about `roles` reads. Roles no panel draws are the
+ *  workbench's, which is always read. */
+function panelsFor(roles: string[]): Set<string> {
+  const out = new Set<string>();
+  for (const [panel, rs] of Object.entries(PANEL_ROLES)) if (rs.some((r) => roles.includes(r))) out.add(panel);
+  return out;
+}
+
+/** The workbench and the panels' webviews. With `need` (the arm's: the roles
+ *  a request is about), a webview whose panel is known to draw none of them is
+ *  not entered. Entering a webview is most of a read's cost (each is two frame
+ *  switches and a script), and a request about a variable has no use for the
+ *  Call Trace's. A webview whose panel is not known yet is always entered. */
+async function readSurface(ctx: Ctx, need?: { roles: string[] }): Promise<Node> {
   const b = ctx.browser;
   await b.switchToFrame(null);
   const T0 = Date.now();
   const top: any = await b.execute(readWorkbench);
   const root: Node = top.root;
   const T1 = Date.now();
+  const hosts = new Set<string>(top.frames.map((f: any) => refOf(f.el)));
+  for (const h of [...hostPanels.keys()]) if (!hosts.has(h)) hostPanels.delete(h);
+  const wanted = need ? panelsFor(need.roles) : undefined;
+  let entered = 0;
   // The panels: each visible webview, its content frame inside it.
   for (const f of top.frames) {
     const host = refOf(f.el);
     if (!host) continue;
+    const known = hostPanels.get(host);
+    if (wanted && known !== undefined && !wanted.has(known)) continue;
     try {
+      entered++;
       const inner = await enterContentFrame(b, host);
       if (!inner) continue;
       const got: any = await b.execute(readPanel);
+      hostPanels.set(host, got.panel);
       if (process.env.CT_SCENARIO_TIMING) {
         for (const n of got.nodes as Node[]) {
           if (n.role !== "low-level-code") continue;
@@ -669,9 +705,23 @@ async function readSurface(ctx: Ctx): Promise<Node> {
       await b.switchToFrame(null);
     }
   }
-  if (process.env.CT_SCENARIO_TIMING) console.error(`[surface] workbench ${T1 - T0} ms, panels ${Date.now() - T1} ms`);
+  if (process.env.CT_SCENARIO_TIMING)
+    console.error(`[surface] workbench ${T1 - T0} ms, panels ${Date.now() - T1} ms (${entered} of ${top.frames.length} entered)`);
   return root;
 }
+
+/** For test/scenarios/surface-scope.test.ts: the surface reader over a given
+ *  browser, and a way to forget what it learnt between cases. */
+export const surfaceForTest = {
+  read: readSurface,
+  /** The binding's own surface call: readSurface behind the reuse of a read. */
+  surface: (ctx: Ctx, need?: { roles: string[] }) => binding.surface(ctx, need),
+  reset(): void {
+    hostPanels.clear();
+    contentFrames.clear();
+    lastRead = undefined;
+  },
+};
 
 // --- launch: VS Code through its WebDriver service -----------------------------
 
@@ -713,6 +763,12 @@ const USER_SETTINGS: Record<string, unknown> = {
   "debug.internalConsoleOptions": "neverOpen",
   // every tab on screen, however many panels are open
   "workbench.editor.wrapTabs": true,
+  // splitPanes moves a panel one group at a time into its row of the grid:
+  // an emptied group must stay, or every group after it changes number.
+  "workbench.editor.closeEmptyGroups": false,
+  // CT_SCENARIO_VSCODE_ZOOM: a larger UI zoom for a run that needs panes
+  // holding fewer rows (the tour's short-pane check); the lane leaves it unset.
+  ...(process.env.CT_SCENARIO_VSCODE_ZOOM ? { "window.zoomLevel": Number(process.env.CT_SCENARIO_VSCODE_ZOOM) } : {}),
   "window.newWindowDimensions": "fullscreen",
 };
 
@@ -749,6 +805,13 @@ let pending: VSCodeLaunch = {};
  *  ChromeDriver version, its worker turns the `vscode` capability into the
  *  Chromium one that starts VS Code on the extension, and adds the
  *  `executeWorkbench` command the stages use. */
+/** The VS Code window every scenario runs in: VS Code opens it at this size
+ *  on the lane's display, and the run refuses to start at any other (the
+ *  layout, and so what a pane can show, follows from it). WebDriver cannot
+ *  resize VS Code's window (`window/rect` is not implemented there), so the
+ *  size is checked, not set. */
+const VSCODE_WINDOW = { width: 1440, height: 900 };
+
 export async function launch(opts: { width?: number; height?: number }): Promise<WebdriverIO.Browser> {
   const wdioLogger: any = (await import("@wdio/logger")).default;
   wdioLogger.setLogLevelsConfig({}, "error");
@@ -811,6 +874,16 @@ export async function launch(opts: { width?: number; height?: number }): Promise
   // The service's own hook gives the workbench five seconds to draw, which a
   // loaded host does not always meet: wait for it here first.
   await browser.$(".monaco-workbench").waitForExist({ timeout: 120_000, interval: 250 });
+  // The window the lane expects, checked: 1440x900, the size every recorded
+  // run of the lane had. The panes' heights follow from it and from `layout`
+  // (splitPanes), and what a pane can show follows from its height.
+  // in device pixels: a UI zoom (CT_SCENARIO_VSCODE_ZOOM) scales CSS pixels, not the window
+  const rect: any = await browser.execute(() => ({
+    width: Math.round(window.innerWidth * window.devicePixelRatio),
+    height: Math.round(window.innerHeight * window.devicePixelRatio),
+  }));
+  if (rect.width !== VSCODE_WINDOW.width || rect.height !== VSCODE_WINDOW.height)
+    throw new Error(`VS Code's window is ${rect.width}x${rect.height}, not the lane's ${VSCODE_WINDOW.width}x${VSCODE_WINDOW.height}`);
   await worker.before(caps, [], browser);
   // The service rejects its pending proxy calls when VS Code closes the
   // proxy's socket, which it does as the run ends.
@@ -838,6 +911,68 @@ const PANES: Record<string, { command: string; kind: string; title: string }> = 
   requests: { command: "ct-vscode.openRequests", kind: "requestPanel", title: "Requests" },
   "terminal-output": { command: "ct-vscode.openTerminalOutput", kind: "terminalOutput", title: "Terminal" },
   "low-level-code": { command: "ct-vscode.openLowLevelCode", kind: "lowLevelCode", title: "Low Level Code" },
+};
+
+/**
+ * `layout: split`: the source alone on the left, and on the right one row per
+ * panel, top to bottom in the order the scenario names them, each panel alone
+ * in its row. The grid is set first (`vscode.setEditorLayout`), whatever groups
+ * a session left behind, and the arrangement counts only when every panel is
+ * in its own row: a panel already alone in some other group (one below the
+ * source, say) is moved, not accepted. Without this the panels landed where
+ * VS Code's relative moves put them, and the same window drew the State pane
+ * with 18 rows in one run and 10 in another (codetracer-pm issue
+ * 2026-11-29-tour-step-7-1-passes-or-fails-by-where-the-vscode-split-layout-puts-the-event-log).
+ *
+ * Runs in the workbench through `executeWorkbench`, which sends its source
+ * and `eval`s it as an expression: so it is an arrow function (a function
+ * declaration evaluates to nothing there), and it refers to nothing outside
+ * itself. Exported for
+ * test/scenarios/split-layout.test.ts.
+ */
+export const splitPanes = async (vscode: any, all: Array<{ command: string; title: string }>): Promise<boolean> => {
+  const exec = (c: string, ...a: unknown[]) => vscode.commands.executeCommand(c, ...a);
+  const groups = (): any[] => vscode.window.tabGroups.all;
+  const groupOf = (title: string) => groups().find((g: any) => g.tabs.some((t: any) => t.label === title));
+  const nth = ["First", "Second", "Third", "Fourth", "Fifth", "Sixth", "Seventh", "Eighth"];
+  const titles = new Set(all.map((p) => p.title));
+  const placed = () =>
+    groups().length === all.length + 1 &&
+    !groups()[0].tabs.some((t: any) => titles.has(t.label)) &&
+    all.every((p, i) => {
+      const g = groupOf(p.title);
+      return !!g && g.viewColumn === i + 2 && g.tabs.length === 1;
+    });
+  if (placed()) return true;
+  if (all.length + 1 > nth.length) return false;
+  const activate = async (title: string) => {
+    const g = groupOf(title);
+    if (!g) return;
+    await exec(`workbench.action.focus${nth[g.viewColumn - 1]}EditorGroup`);
+    await exec("workbench.action.openEditorAtIndex", g.tabs.findIndex((t: any) => t.label === title));
+  };
+  await exec("vscode.setEditorLayout", {
+    orientation: 0,
+    groups: [{ size: 0.5 }, { size: 0.5, groups: all.map(() => ({ size: 1 / all.length })) }],
+  });
+  for (const [i, p] of all.entries()) {
+    if (!groupOf(p.title)) await exec(p.command);
+    for (let guard = 0; guard < 2 * nth.length; guard++) {
+      const g = groupOf(p.title);
+      if (!g || g.viewColumn === i + 2) break;
+      await activate(p.title);
+      await exec(g.viewColumn < i + 2 ? "workbench.action.moveEditorToNextGroup" : "workbench.action.moveEditorToPreviousGroup");
+    }
+  }
+  // anything else in a panel's row (a tab the session opened there) goes to the source's group
+  for (const g of groups().slice(1)) {
+    for (const t of [...g.tabs]) {
+      if (titles.has(t.label)) continue;
+      await activate(t.label);
+      await exec("workbench.action.moveEditorToFirstGroup");
+    }
+  }
+  return placed();
 };
 
 async function waitFor<T>(what: string, f: () => Promise<T | undefined | false>, timeoutMs: number): Promise<T> {
@@ -983,39 +1118,8 @@ async function openRecording(ctx: Ctx, launched: any, args: Record<string, unkno
     return misplaced.length === 0 && front;
   }, wanted);
   // `layout: split`: every panel in view at once, as the desktop shows its
-  // panes — the first beside the source, each next one in a group of its own
-  // below the one before.
-  const split = async () => b.executeWorkbench(async (vscode: any, all: Array<{ command: string; title: string }>) => {
-    const exec = (c: string, ...a: unknown[]) => vscode.commands.executeCommand(c, ...a);
-    const groupOf = (title: string) => vscode.window.tabGroups.all.find((g: any) => g.tabs.some((t: any) => t.label === title));
-    const nth = ["First", "Second", "Third", "Fourth", "Fifth", "Sixth", "Seventh", "Eighth"];
-    const activate = async (title: string) => {
-      const g = groupOf(title);
-      if (!g || g.viewColumn > nth.length) return;
-      await exec(`workbench.action.focus${nth[g.viewColumn - 1]}EditorGroup`);
-      await exec("workbench.action.openEditorAtIndex", g.tabs.findIndex((t: any) => t.label === title));
-    };
-    const alone = (title: string) => {
-      const g = groupOf(title);
-      return !!g && g.viewColumn !== 1 && g.tabs.length === 1;
-    };
-    for (const [i, p] of all.entries()) {
-      if (alone(p.title)) continue;
-      if (!groupOf(p.title)) await exec(p.command);
-      await activate(p.title);
-      if (i === 0) {
-        await exec("workbench.action.moveEditorToRightGroup");
-      } else {
-        // into the group of the panel before it (the last one), then below it
-        if (groupOf(p.title) !== groupOf(all[i - 1].title)) {
-          await exec("workbench.action.moveEditorToLastGroup");
-          await activate(p.title);
-        }
-        await exec("workbench.action.moveEditorToBelowGroup");
-      }
-    }
-    return all.every((p) => alone(p.title));
-  }, wanted);
+  // panes, in a fixed grid (splitPanes).
+  const split = async () => b.executeWorkbench(splitPanes, wanted);
   await waitFor(`the panels ${panes.join(", ")} did not open beside the source`,
     args.layout === "split" ? split : arrange, 60_000);
   phase("panes open");
@@ -1129,7 +1233,16 @@ function stopChildrenOnExit(): void {
 
 /** How soon after the previous answer a call counts as the same observation's. */
 const REUSE_MS = 15;
-let lastRead: { tree: Node; answeredAt: number } | undefined;
+let lastRead: { tree: Node; panels: Set<string> | undefined; answeredAt: number } | undefined;
+
+/** Whether a read that entered the panels `had` (all of them: undefined)
+ *  holds everything a request about the panels `want` reads. */
+function covers(had: Set<string> | undefined, want: Set<string> | undefined): boolean {
+  if (had === undefined) return true;
+  if (want === undefined) return false;
+  for (const p of want) if (!had.has(p)) return false;
+  return true;
+}
 
 const binding = {
   name: "codetracer-vscode",
@@ -1159,7 +1272,7 @@ const binding = {
     }
   },
 
-  async surface(ctx: Ctx): Promise<Node> {
+  async surface(ctx: Ctx, need?: { roles: string[] }): Promise<Node> {
     // ONE READ FOR A RUN OF BACK-TO-BACK CALLS. The runner locates every
     // child of a role and reads each (an `instruction` predicate over a
     // listing of a few hundred rows is several hundred calls), and the arm
@@ -1170,13 +1283,16 @@ const binding = {
     // with the same read: such calls are one observation's. Anything
     // separated by a pause — the runner's poll interval (25 ms), the arm's
     // settle reads (60 ms apart), an input — reads the window again.
+    // A read scoped to some roles' panels (`need`) answers again only a call
+    // whose panels it entered: a call about other roles reads the window.
     const now = Date.now();
-    if (lastRead && now - lastRead.answeredAt < REUSE_MS) {
+    const panels = need ? panelsFor(need.roles) : undefined;
+    if (lastRead && now - lastRead.answeredAt < REUSE_MS && covers(lastRead.panels, panels)) {
       lastRead.answeredAt = now;
       return lastRead.tree;
     }
-    const tree = await readSurface(ctx);
-    lastRead = { tree, answeredAt: Date.now() };
+    const tree = await readSurface(ctx, need);
+    lastRead = { tree, panels, answeredAt: Date.now() };
     return tree;
   },
 
