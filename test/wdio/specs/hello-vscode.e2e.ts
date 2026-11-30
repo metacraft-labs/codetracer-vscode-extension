@@ -106,7 +106,8 @@ describe('CodeTracer Extension - Smoke Test', () => {
       const family = getComputedStyle(document.querySelector('#ct-panel-root') ?? document.body).fontFamily
       const first = family.split(',')[0].trim().replace(/["']/g, '')
       void document.fonts.load(`13px "${first}"`).then(() => document.fonts.ready).then(() => {
-        const faces = Array.from(document.fonts).map((f) => ({ family: f.family.replace(/["']/g, ''), status: f.status }))
+        const faces: Array<{ family: string; status: string }> = []
+        document.fonts.forEach((f: FontFace) => faces.push({ family: f.family.replace(/["']/g, ''), status: f.status }))
         done({ family, first, faces })
       }, (e) => done({ family, first, faces: [], error: String(e) }))
     }))
