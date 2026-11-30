@@ -6,7 +6,7 @@
  * the heavier trace-loading tests are unlikely to succeed.
  */
 import { browser, expect } from '@wdio/globals'
-import { ExtensionState, panelDocuments } from '../page-objects'
+import { ExtensionState, inPanel, panelDocuments } from '../page-objects'
 import { captureFullDiagnostics } from '../helpers/diagnostics'
 
 const ext = new ExtensionState()
@@ -96,6 +96,25 @@ describe('CodeTracer Extension - Smoke Test', () => {
       return (extension?.exports as any)?.openPanels?.() ?? []
     })
     expect(open).toContain('state')
+
+    // THE PANEL DRAWS IN THE APP'S FONTS. The stylesheet names SpaceGrotesk
+    // and SpaceMono, whose files `just build` copies from codetracer's design
+    // system into media/. Without them the webview fell back to the browser's
+    // default serif in every panel, and nothing failed. Here the panel's text
+    // is drawn in a face that loaded, and no face it asked for failed to load.
+    const fonts = await inPanel('state', async () => browser.executeAsync((done: (r: unknown) => void) => {
+      const family = getComputedStyle(document.querySelector('#ct-panel-root') ?? document.body).fontFamily
+      const first = family.split(',')[0].trim().replace(/["']/g, '')
+      void document.fonts.load(`13px "${first}"`).then(() => document.fonts.ready).then(() => {
+        const faces = Array.from(document.fonts).map((f) => ({ family: f.family.replace(/["']/g, ''), status: f.status }))
+        done({ family, first, faces })
+      }, (e) => done({ family, first, faces: [], error: String(e) }))
+    }))
+    console.log('Panel fonts:', JSON.stringify(fonts))
+    const f = fonts as { family: string; first: string; faces: Array<{ family: string; status: string }> }
+    expect(f.first).toBe('SpaceGrotesk')
+    expect(f.faces.filter((x) => x.status === 'error')).toEqual([])
+    expect(f.faces.some((x) => x.family === f.first && x.status === 'loaded')).toBe(true)
 
     // What of the arrangement the extension can read back (D9 / SDF-AREQ9):
     // the column VS Code put the panel in, and the editor layout through
