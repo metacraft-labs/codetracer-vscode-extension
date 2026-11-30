@@ -1,0 +1,22 @@
+scenario: 1
+name: panels/low-level-code-font
+pack: codetracer
+summary: >-
+  The Low Level Code panel draws its listing in the app's code font. On an
+  rr recording of a Nim program, View Disassembly opens the panel with the
+  stop's machine code, and its rows are drawn in a face that loaded
+  (SpaceMono), not in the browser's default serif: an extension built
+  without codetracer's design system named the font and drew the fallback.
+
+stage:
+  - use: record-program
+    with: { program: nim_compile_time_demo/main.nim, backend: rr }
+  - use: open-recording
+    with: { width: 200, height: 50 }
+
+steps:
+  - wait: { until: replay-idle, timeout: 300s }
+  - chord: { bound: view.disassembly }
+    settle: false
+  - wait: { until: { at: low-level-code, count: { gt: 10 } }, timeout: 180s }
+  - wait: { until: { at: low-level-code, font-family: "SpaceMono" }, timeout: 30s }

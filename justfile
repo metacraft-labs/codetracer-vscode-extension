@@ -19,6 +19,7 @@ build:
         exit 1
     fi
     ct_dir="$(cd "${ct_dir}" && pwd)"
+    just check-design-system "${ct_dir}"
     ext_dir="$(pwd)"
     mkdir -p ./media ./backend
     npm install
@@ -52,14 +53,25 @@ build:
         ./media/styles/default_dark_theme_extension.css
     rm -rf ./media/resources ./media/design-system
     cp -r "${ct_dir}/src/public/resources" ./media/resources
-    if [[ -d "${ct_dir}/libs/codetracer-design-system/SpaceGrotesk_Complete" ]]; then
-        cp -r "${ct_dir}/libs/codetracer-design-system" ./media/design-system
-    else
-        echo "warning: ${ct_dir}/libs/codetracer-design-system is not checked out; the panels fall back to system fonts" >&2
-    fi
+    cp -r "${ct_dir}/libs/codetracer-design-system" ./media/design-system
 
     npm run compile:ts
     cp ./media/ct_vscode.js out/ct_vscode.js
+
+# The fonts the panels' stylesheet names (SpaceGrotesk, SpaceMono) are files
+# of codetracer's design system (its libs/codetracer-design-system
+# submodule), which `build` copies into media/. Without them every panel
+# draws in the browser's default serif, and nothing else notices, so `build`
+# checks for them before it starts.
+check-design-system ct_dir:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ ! -d "{{ct_dir}}/libs/codetracer-design-system/SpaceGrotesk_Complete" ]]; then
+        echo "error: {{ct_dir}}/libs/codetracer-design-system is not checked out, so the panels would draw in a serif fallback font." >&2
+        echo "       Fetch it in the codetracer checkout: git submodule update --init libs/codetracer-design-system" >&2
+        exit 1
+    fi
+    echo "design system: {{ct_dir}}/libs/codetracer-design-system"
 
 # TypeScript-only build (no Nim/Rust dependencies)
 build-npm:

@@ -135,7 +135,8 @@ const ROLES: Record<string, { affordances: string[]; properties: string[] }> = {
   "session-tab": { affordances: [], properties: ["title", "active"] },
   "low-level-code": {
     affordances: ["click", "focusable"],
-    properties: ["count", "sync", "stepping", "address", "focused", "pointer", "pointer-index", "error"],
+    properties: ["count", "sync", "stepping", "address", "focused", "pointer", "pointer-index", "error",
+                 "font-family"],
   },
   instruction: { affordances: ["click", "context-click"],
                  properties: ["offset", "name", "args", "source", "active", "executing", "focused"] },
@@ -571,6 +572,15 @@ function readPanel(): any {
         }
       }
       v.props.count = llc.querySelectorAll(".low-level-code-instructions > .low-level-code-instruction").length;
+      // The face the rows are drawn in, as LOADED: the stylesheet's family
+      // names a face whose files may be missing (the extension's media built
+      // without codetracer's design system), and the text is then in the
+      // browser's default font while the declared family still reads right.
+      const sample = (llc.querySelector(".low-level-code-instruction-name") as HTMLElement | null) ?? llc;
+      const declared = getComputedStyle(sample).fontFamily.split(",")[0].trim().replace(/["']/g, "");
+      const loaded = Array.from(document.fonts).some((f) =>
+        f.family.replace(/["']/g, "") === declared && f.status === "loaded");
+      v.props["font-family"] = loaded ? declared : "fallback";
       const pointer = llc.querySelector(".low-level-code-instruction.execution-pointer") as HTMLElement | null;
       v.props.pointer = text(pointer?.querySelector(".low-level-code-instruction-offset"));
       v.props["pointer-index"] = v.children.filter((c: any) => c.role === "instruction")
