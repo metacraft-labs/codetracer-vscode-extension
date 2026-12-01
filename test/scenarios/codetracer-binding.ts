@@ -1029,6 +1029,12 @@ async function openRecording(ctx: Ctx, launched: any, args: Record<string, unkno
   await waitFor(`the panels ${panes.join(", ")} did not open beside the source`,
     args.layout === "split" ? split : arrange, 60_000);
   phase("panes open");
+  // VS Code's start-up notices ("Extension host did not start in 10
+  // seconds…" on a loaded host) would sit over the window for the whole
+  // run: dismissed, as a user dismisses them before starting.
+  await b.executeWorkbench(async (vscode: any) => {
+    await vscode.commands.executeCommand("notifications.clearAll");
+  });
   // the keyboard in the source, where a user starts
   await showStop();
   try {
