@@ -14,6 +14,8 @@ import * as sessionHost from "./sessionHost";
 import { traceNimAtCaret } from "./nimTrace";
 import { activePanels } from "./panelManager";
 import { MarketingListener, makeVsCodeDispatcher, DEFAULT_MARKETING_PORT } from "./marketing_listener";
+import { CollabManager } from "./collabManager";
+import type { CollabStateSnapshot } from "./collabClient";
 import * as utils from "./utils";
 import * as os from "os";
 import * as fs from "fs";
@@ -36,6 +38,7 @@ import {
 } from "./ct_vscode.js";
 
 let extensionContext: vscode.ExtensionContext | undefined;
+let collabManager: CollabManager | undefined;
 let hostWired = false;
 let flowInsetPath: string | undefined;
 const flowInsets = new Map<number, vscode.WebviewEditorInset>();
@@ -903,14 +906,19 @@ async function readTraceMetadata(traceFolder: string): Promise<TraceMetadata | u
 
 async function readTracePaths(traceFolder: string): Promise<string[]> {
   // Trace paths format: https://github.com/metacraft-labs/CodeTracer/blob/main/libs/runtime_tracing/docs/trace_json_spec.md
-  const pathsFile = path.join(traceFolder, "trace_paths.json");
-  try {
-    const raw = await readFile(pathsFile, "utf8");
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((entry) => typeof entry === "string") : [];
-  } catch {
-    return [];
+  for (const filename of ["trace_paths.json", "paths.json"]) {
+    const pathsFile = path.join(traceFolder, filename);
+    try {
+      const raw = await readFile(pathsFile, "utf8");
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return parsed.filter((entry) => typeof entry === "string");
+      }
+    } catch {
+      // try next filename
+    }
   }
+  return [];
 }
 
 /**
@@ -973,13 +981,18 @@ async function findFirstTraceSourceFile(traceFolder: string): Promise<string | u
       continue;
     }
     seen.add(candidate);
-    try {
-      const stat = fs.statSync(candidate);
-      if (stat.isFile()) {
-        return candidate;
+    const diskCandidates = path.isAbsolute(candidate)
+      ? [candidate]
+      : [candidate, `/${candidate}`];
+    for (const diskPath of diskCandidates) {
+      try {
+        const stat = fs.statSync(diskPath);
+        if (stat.isFile()) {
+          return diskPath;
+        }
+      } catch {
+        // ignore missing files on disk
       }
-    } catch {
-      // ignore missing files on disk
     }
 
     const traceCopy = resolveTraceFileCopyPath(traceFolder, candidate);
@@ -1008,6 +1021,17 @@ async function findFirstTraceSourceFile(traceFolder: string): Promise<string | u
       for (const entry of entries) {
         const entryPath = path.join(current, entry.name);
         if (entry.isFile()) {
+          // Prefer the real on-disk source file when it exists so the tab URI
+          // matches what replay-server reports in stackTrace (avoiding duplicate tabs).
+          const relFromFiles = path.relative(filesRoot, entryPath);
+          const onDisk = `/${relFromFiles.replace(/^\/+/, "")}`;
+          try {
+            if (fs.statSync(onDisk).isFile()) {
+              return onDisk;
+            }
+          } catch {
+            // fall back to bundled trace copy
+          }
           return entryPath;
         }
         if (entry.isDirectory()) {
@@ -1363,9 +1387,13 @@ async function reinitCommands(context: vscode.ExtensionContext) {
   let nimBackendAvailable = false;
   try {
     dapVsCodeApi = newDapVsCodeApi(vscode, context);
+  } catch {
+    console.warn('[CodeTracer] Nim middleware (ct_vscode.js) not available');
+  }
+  try {
     nimBackendAvailable = sessionHost.startSessionHost(context);
   } catch {
-    console.warn('[CodeTracer] Nim backend (ct_vscode.js) not available — running in stub mode');
+    console.warn('[CodeTracer] Nim session host (vscode_host.js) not available — running in stub mode');
   }
   if (dapVsCodeApi) {
     (vscode.window as any).dapVsCodeApi = dapVsCodeApi;
@@ -1388,7 +1416,7 @@ async function reinitCommands(context: vscode.ExtensionContext) {
     });
   }
 
-  if (!valid) {
+  if (!valid && !(process.env.CT_COLLAB_JOIN && process.env.CT_COLLAB_JOIN.trim())) {
     // Show the prompt asynchronously (fire-and-forget) so it doesn't block
     // extension activation. The stub commands below will also prompt when invoked.
     void promptForExecutablePath();
@@ -1522,7 +1550,14 @@ async function reinitCommands(context: vscode.ExtensionContext) {
         return;
       }
 
-      await addTracepoint(context, editor, editor.selection.active.line);
+      const added = await addTracepoint(context, editor, editor.selection.active.line);
+      if (added) {
+        collabManager?.notifyLocalTracepoint(
+          editor.document.uri.fsPath,
+          editor.selection.active.line + 1,
+          true,
+        );
+      }
     });
 
     // Value Origin Tracking (M6): the command resolves the variable name to
@@ -1676,18 +1711,23 @@ async function reinitCommands(context: vscode.ExtensionContext) {
           if (pendingLaunchPanels && !ctStarted) {
             console.log('[CodeTracer] Initializing panels for launch...');
             await reinitCommands(context);
-            await initPanelsIfNeeded(context);
 
-            // Open a source file from the trace so the editor isn't empty,
-            // and give the session's file tree the recording's sources.
+            // Open a source file from the trace FIRST so it occupies editor group 1
+            // and CodeTracer's panels open side-by-side in editor group 2 (ViewColumn.Two).
             const traceFolder = session.configuration?.traceFolder as string | undefined;
             if (traceFolder) {
-              sessionHost.setSourceFiles(session.id, await readTracePaths(traceFolder));
+              const legacyPaths = await readTracePaths(traceFolder);
+              const sourcePaths = legacyPaths.length > 0
+                ? legacyPaths
+                : (readCtfsTrace(traceFolder)?.paths ?? []);
+              sessionHost.setSourceFiles(session.id, sourcePaths);
               const opened = await openTraceSourceFile(traceFolder);
               if (!opened) {
                 console.warn('[CodeTracer] No trace source file found to open automatically');
               }
             }
+
+            await initPanelsIfNeeded(context);
 
             // Enable CodeTracer context menu items
             vscode.commands.executeCommand('setContext', 'codetracer:active', true);
@@ -1796,6 +1836,10 @@ export interface CodeTracerExtensionExports {
     id: string,
     panel: { webview: { postMessage(message: unknown): Thenable<boolean> } }
   ): () => void;
+  getCollabState(): CollabStateSnapshot;
+  joinCollabSession(roomUrl: string, tracePath?: string, displayName?: string): Promise<boolean>;
+  setCollabFollow(follow: boolean): void;
+  leaveCollabSession(): void;
 }
 
 export async function activate(context: vscode.ExtensionContext): Promise<CodeTracerExtensionExports> {
@@ -1809,6 +1853,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<CodeTr
   context.subscriptions.push(sessionHost.registerEventObservation());
   // initial (stub or real)
   await reinitCommands(context);
+  // Cross-surface live collaboration manager (WebSocket room hub).
+  collabManager = new CollabManager(context);
+  context.subscriptions.push(collabManager);
   // Marketing/test driver listener (opt-in via setting).
   await maybeStartMarketingListener(context);
   context.subscriptions.push(
@@ -1889,6 +1936,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<CodeTr
     }
   }));
 
+  void collabManager.maybeAutoJoinFromEnv();
+
   return {
     showValueOrigin: (expression: string) => sessionHost.showValueOrigin(expression),
     openPanels: () => [...activePanels().keys()],
@@ -1901,10 +1950,17 @@ export async function activate(context: vscode.ExtensionContext): Promise<CodeTr
       });
       return () => observing.dispose();
     },
+    getCollabState: () => collabManager!.getState(),
+    joinCollabSession: (roomUrl: string, tracePath?: string, displayName?: string) =>
+      collabManager!.joinSession(roomUrl, tracePath, displayName),
+    setCollabFollow: (follow: boolean) => collabManager!.setFollow(follow),
+    leaveCollabSession: () => collabManager!.leaveSession(),
   };
 }
 
 export function deactivate() {
+  collabManager?.dispose();
+  collabManager = undefined;
   disposePanels();
   disposeCommands();
   adapterFactoryDisposable?.dispose();

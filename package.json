@@ -23,10 +23,16 @@
     "Other"
   ],
   "activationEvents": [
+    "onStartupFinished",
     "onDebugResolve:codetracer-debug",
     "onCommand:ct-vscode.toggleCT",
     "onCommand:ct-vscode.loadCurrentFile",
     "onCommand:ct-vscode.loadRecentTraces",
+    "onCommand:ct-vscode.joinCollabSession",
+    "onCommand:ct-vscode.toggleCollabFollow",
+    "onCommand:ct-vscode.leaveCollabSession",
+    "onCommand:ct-vscode.collabMenu",
+    "onCommand:ct-vscode.addCollabWatch",
     "onLanguage:solidity",
     "onWebviewPanel:codetracer.state",
     "onWebviewPanel:codetracer.calltrace",
@@ -395,6 +401,31 @@
       {
         "command": "ct-vscode.traceStaticBlockAtCursor",
         "title": "Nim: Trace Static Block at Cursor",
+        "category": "CodeTracer"
+      },
+      {
+        "command": "ct-vscode.joinCollabSession",
+        "title": "Join Collaborative Session",
+        "category": "CodeTracer"
+      },
+      {
+        "command": "ct-vscode.toggleCollabFollow",
+        "title": "Toggle Collaborative Follow",
+        "category": "CodeTracer"
+      },
+      {
+        "command": "ct-vscode.leaveCollabSession",
+        "title": "Leave Collaborative Session",
+        "category": "CodeTracer"
+      },
+      {
+        "command": "ct-vscode.collabMenu",
+        "title": "Collaborative Session Menu",
+        "category": "CodeTracer"
+      },
+      {
+        "command": "ct-vscode.addCollabWatch",
+        "title": "Add Collaborative Watch",
         "category": "CodeTracer"
       }
     ],

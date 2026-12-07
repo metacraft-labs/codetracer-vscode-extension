@@ -161,6 +161,136 @@ function notifyObservers(message: ObservedMessage): void {
 
 let mod: HostModule | undefined;
 let host: unknown;
+let syncObserverChannel: unknown;
+let activeSyncSessionId = "";
+let latestWatchExpressions: string[] = [];
+const watchListeners: Set<(watches: string[], isSnapshot: boolean) => void> = new Set();
+const calltraceSelectionListeners: Set<(lineIndex: number | null, isSnapshot: boolean) => void> = new Set();
+const pendingSyncActions: Array<{ vm: string; action: string; args: Record<string, unknown> }> = [];
+
+function sendSyncEnvelope(payload: Record<string, unknown>): boolean {
+  if (!mod || !syncObserverChannel) {
+    return false;
+  }
+  try {
+    return mod.ctHostDeliverFromWebview(syncObserverChannel, {
+      ctSync: JSON.stringify(payload),
+    });
+  } catch (err) {
+    console.warn("[CodeTracer] sync observer send failed:", err);
+    return false;
+  }
+}
+
+function dispatchSyncAction(vm: string, action: string, args: Record<string, unknown>): boolean {
+  if (!mod || !syncObserverChannel || !activeSyncSessionId) {
+    pendingSyncActions.push({ vm, action, args });
+    if (pendingSyncActions.length > 100) {
+      pendingSyncActions.shift();
+    }
+    return false;
+  }
+  return sendSyncEnvelope({
+    type: "action",
+    session: activeSyncSessionId,
+    vm,
+    action,
+    args,
+  });
+}
+
+function flushPendingSyncActions(): void {
+  if (!activeSyncSessionId || pendingSyncActions.length === 0) {
+    return;
+  }
+  const queued = pendingSyncActions.splice(0, pendingSyncActions.length);
+  for (const item of queued) {
+    sendSyncEnvelope({
+      type: "action",
+      session: activeSyncSessionId,
+      vm: item.vm,
+      action: item.action,
+      args: item.args,
+    });
+  }
+}
+
+function handleSyncObserverMessage(rawMessage: unknown): void {
+  if (!rawMessage || typeof rawMessage !== "object") {
+    return;
+  }
+  const rawSync = (rawMessage as { ctSync?: unknown }).ctSync;
+  if (typeof rawSync !== "string") {
+    return;
+  }
+  let msg: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(rawSync);
+    if (!parsed || typeof parsed !== "object") {
+      return;
+    }
+    msg = parsed as Record<string, unknown>;
+  } catch {
+    return;
+  }
+
+  const msgType = String(msg.type ?? "");
+  if (msgType === "activate") {
+    const sid = String(msg.session ?? "");
+    if (sid) {
+      activeSyncSessionId = sid;
+      sendSyncEnvelope({ type: "subscribe", session: sid });
+      flushPendingSyncActions();
+    }
+    return;
+  }
+
+  if (msgType === "signal-snapshot" || msgType === "signal-batch") {
+    const isSnapshot = msgType === "signal-snapshot";
+    const batch = Array.isArray(msg.batch) ? msg.batch : [];
+    for (const item of batch) {
+      if (!item || typeof item !== "object") {
+        continue;
+      }
+      const entry = item as { key?: unknown; value?: unknown };
+      const key = String(entry.key ?? "");
+      if (key === "state.watchExpressions" && Array.isArray(entry.value)) {
+        const watches = entry.value
+          .map((w) => String(w ?? "").trim())
+          .filter((w) => w.length > 0);
+        latestWatchExpressions = watches;
+        for (const listener of [...watchListeners]) {
+          try {
+            listener([...watches], isSnapshot);
+          } catch (err) {
+            console.warn("[CodeTracer] watch listener failed:", err);
+          }
+        }
+      } else if (key === "calltrace.selectedEntry") {
+        const val = typeof entry.value === "number" && Number.isFinite(entry.value)
+          ? entry.value
+          : null;
+        for (const listener of [...calltraceSelectionListeners]) {
+          try {
+            listener(val, isSnapshot);
+          } catch (err) {
+            console.warn("[CodeTracer] calltrace listener failed:", err);
+          }
+        }
+      }
+    }
+  }
+}
+
+function startSyncObserver(): void {
+  if (!mod || !host || syncObserverChannel) {
+    return;
+  }
+  syncObserverChannel = mod.ctHostAttachWebview(host, (message) => {
+    handleSyncObserverMessage(message);
+  });
+  sendSyncEnvelope({ type: "hello" });
+}
 
 /**
  * Load `media/vscode_host.js` and create the host. `false` when the bundle is
@@ -179,6 +309,7 @@ export function startSessionHost(context: vscode.ExtensionContext): boolean {
     mod = undefined;
     return false;
   }
+  startSyncObserver();
   context.subscriptions.push(
     vscode.debug.onDidStartDebugSession((session) => {
       if (session.type === DEBUG_TYPE) {
@@ -193,6 +324,9 @@ export function startSessionHost(context: vscode.ExtensionContext): boolean {
     vscode.debug.onDidTerminateDebugSession((session) => {
       if (session.type === DEBUG_TYPE) {
         mod?.ctHostCloseSession(host, session.id);
+        if (activeSyncSessionId === session.id) {
+          activeSyncSessionId = "";
+        }
       }
     }),
     // The replay's events reach the host's session as they leave the adapter.
@@ -228,10 +362,65 @@ function openSession(session: vscode.DebugSession): void {
 
 export function stopSessionHost(): void {
   if (mod && host) {
+    if (syncObserverChannel) {
+      try {
+        mod.ctHostDetachWebview(host, syncObserverChannel);
+      } catch {
+        // Ignore teardown failures.
+      }
+      syncObserverChannel = undefined;
+    }
     mod.ctHostDispose(host);
   }
+  activeSyncSessionId = "";
+  latestWatchExpressions = [];
+  pendingSyncActions.length = 0;
   mod = undefined;
   host = undefined;
+}
+
+/** Observe changes to the hosted State panel's watch list. */
+export function onWatchExpressionsChanged(
+  listener: (watches: string[], isSnapshot: boolean) => void
+): vscode.Disposable {
+  watchListeners.add(listener);
+  return { dispose: () => watchListeners.delete(listener) };
+}
+
+/** Observe changes to the hosted Calltrace panel's selected entry. */
+export function onCalltraceSelectionChanged(
+  listener: (lineIndex: number | null, isSnapshot: boolean) => void
+): vscode.Disposable {
+  calltraceSelectionListeners.add(listener);
+  return { dispose: () => calltraceSelectionListeners.delete(listener) };
+}
+
+/** Return the most recently mirrored watch expressions. */
+export function getWatchExpressions(): string[] {
+  return [...latestWatchExpressions];
+}
+
+/** Add a watch expression to the active hosted State panel. */
+export function addWatchExpression(expression: string): boolean {
+  const trimmed = expression.trim();
+  if (!trimmed) {
+    return false;
+  }
+  return dispatchSyncAction("state", "addWatch", { expression: trimmed });
+}
+
+/** Remove a watch expression from the active hosted State panel. */
+export function removeWatchExpression(expression: string): boolean {
+  const trimmed = expression.trim();
+  if (!trimmed) {
+    return false;
+  }
+  return dispatchSyncAction("state", "removeWatch", { expression: trimmed });
+}
+
+/** Select a Calltrace entry in the active hosted Calltrace panel. */
+export function selectCalltraceEntry(lineIndex: number | null): boolean {
+  return dispatchSyncAction("calltrace", "selectEntry", { lineIndex });
 }
 
 /**
