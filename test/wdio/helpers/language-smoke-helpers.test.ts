@@ -11,9 +11,9 @@
  * once the WDIO runner has registered its implementation. Outside the runner
  * this file registers the same implementation, `expect-webdriverio`'s, with
  * `_setGlobal` (what the runner itself calls), so the helpers run unchanged.
- * `expect-webdriverio` is not a direct dependency: it is the one
- * `@wdio/globals` and `@wdio/runner` depend on, so this is the version the
- * specs assert with.
+ * `expect-webdriverio` is pinned in devDependencies to the exact version
+ * `@wdio/globals` and `@wdio/runner` resolve, so this is the version the
+ * specs assert with; move the pin with theirs.
  * The session is a stub whose `loadLocals` answers with a canned DAP result;
  * the bodies are trimmed copies of what CodeTracer's DAP server returned for
  * the Solidity FlowTest fixture, as in `locals.test.ts`.
