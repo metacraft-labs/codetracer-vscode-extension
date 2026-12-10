@@ -23,6 +23,7 @@ import {
 } from './diagnostics'
 import { resolveTracePath, traceExists } from './trace-utils'
 import { lastMove, type DapResult } from './dap-client'
+import { eventLogMismatch } from './event-log'
 import { checkFlowAtStop } from './flow-at-stop'
 import { localMismatch } from './locals'
 
@@ -135,18 +136,22 @@ export async function assertThreadsExist(
   expect(result.data!.threads.length).toBeGreaterThanOrEqual(1)
 }
 
-/** Verify the event log has data. */
+/**
+ * Verify the event log lists at least one event.
+ *
+ * The `ct/event-load` request must succeed and its response must list an
+ * event row (`eventLogMismatch` in `event-log.ts`). The length of the
+ * serialized response is no measure: the replay server answers with
+ * `content`, `markers`, `total`, `unfilteredTotal` and `indexAtTick` beside
+ * `events`, so its JSON is long for a trace that recorded no event too.
+ */
 export async function assertEventsPopulated(
   session: DebugSession,
 ): Promise<void> {
   const result = await session.loadEvents()
-  if (result.ok && result.data) {
-    const dataStr = JSON.stringify(result.data)
-    expect(dataStr.length).toBeGreaterThan(2) // more than "{}"
-  } else {
-    console.warn('Events did not return inline data:', result.error)
-    expect(result.ok).toBe(true)
-  }
+  // `undefined` when the response lists an event; a failure prints the
+  // reason, which says what the result held instead.
+  expect(eventLogMismatch(result)).toBeUndefined()
 }
 
 /** Verify the calltrace contains a known function name. */
