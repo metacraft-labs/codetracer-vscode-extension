@@ -13,27 +13,30 @@
  *
  *   - while a suite is defined, Mocha's `describe`, `it` and hooks are
  *     recorders that keep each test's title and body (`defineSuites`). The
- *     smoke specs themselves are loaded that way, so the suites checked are
- *     the ones `just test-wdio-smoke-langs` runs;
+ *     smoke specs themselves are loaded that way, so the suites checked, and
+ *     the flow test run below, are the ones `just test-wdio-smoke-langs` runs;
  *   - `expect` is `expect-webdriverio`'s, registered as in
  *     `language-smoke-helpers.test.ts`;
- *   - `browser.executeWorkbench` runs its callback here, against
- *     `FakeExtensionHost`: one CodeTracer debug session, stopped at a known
- *     place, whose adapter reports the stop on `ct/complete-move` and answers
- *     `ct/load-flow` by sending a flow on `ct/updated-flow` before
+ *   - `browser.executeWorkbench` runs its callback the way
+ *     wdio-vscode-service runs it in the extension host (`runWorkbenchIn`),
+ *     against `FakeExtensionHost`: one CodeTracer debug session, stopped at a
+ *     known place, whose adapter reports the stop on `ct/complete-move` and
+ *     answers `ct/load-flow` by sending a flow on `ct/updated-flow` before
  *     acknowledging the request, as CodeTracer's replay server does. Like the
  *     extension's `registerPanelOverride` seam, the fake hands every adapter
  *     event to every observer. A generated flow test therefore runs the real
  *     `DebugSession`, `dap-client` and `assertFlowAtCurrentStop` code.
  */
-import { readdirSync, readFileSync } from 'node:fs'
+import { readdirSync } from 'node:fs'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { before, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { _setGlobal } from '@wdio/globals'
 import { expect as wdioExpect } from 'expect-webdriverio'
 import { installMoveTracker } from './dap-client'
 import type { StopLocation } from './flow-at-stop'
+import { flowUpdate } from './flow-fixtures'
 import { defineLanguageSmokeTests, type LanguageSmokeConfig } from './language-smoke-helpers'
 
 before(() => {
@@ -111,9 +114,10 @@ const STEP_TEST = /^can step-(over|in) and remain in the trace$/
 /**
  * What keeps `suite` from checking flow after its step test, or `undefined`
  * when it does: when it has a runnable test titled `FLOW_TEST` after its step
- * test. A pending flow test (`flowUnsupported`) is a gap too.
+ * test. A pending flow test (`flowUnsupported`) is a gap too, unless
+ * `mayBePending`: its spec is listed in `FLOW_UNSUPPORTED_SPECS`.
  */
-function flowCheckGap(suite: DefinedSuite): string | undefined {
+function flowCheckGap(suite: DefinedSuite, mayBePending = false): string | undefined {
   const titles = suite.tests.map((t) => t.title)
   const step = titles.findIndex((title) => STEP_TEST.test(title))
   const flow = titles.findIndex((title) => title.startsWith(FLOW_TEST))
@@ -123,7 +127,7 @@ function flowCheckGap(suite: DefinedSuite): string | undefined {
   if (flow < 0) {
     return `it has no '${FLOW_TEST}' test: ${JSON.stringify(titles)}`
   }
-  if (!suite.tests[flow].body) {
+  if (!suite.tests[flow].body && !mayBePending) {
     return `its flow test is pending: '${titles[flow]}'`
   }
   if (flow < step) {
@@ -135,48 +139,78 @@ function flowCheckGap(suite: DefinedSuite): string | undefined {
 /** The smoke specs `just test-wdio-smoke-langs` runs. */
 const SMOKE_SPECS = path.resolve(__dirname, '..', 'specs', 'smoke')
 
-/** The smoke specs whose suite `defineLanguageSmokeTests` generates: those that import it. */
+/**
+ * The smoke specs that define their own suite instead of generating it with
+ * `defineLanguageSmokeTests` (each one's header says why). They are not
+ * checked here; every other smoke spec must generate its suite.
+ */
+const CUSTOM_SMOKE_SPECS: readonly string[] = ['polkavm.e2e.ts', 'solidity.e2e.ts']
+
+/**
+ * The generated smoke specs whose flow test may be pending
+ * (`flowUnsupported`). A spec belongs here only when its language's traces
+ * are documented to carry no flow; no smoke language's are.
+ */
+const FLOW_UNSUPPORTED_SPECS: readonly string[] = []
+
+/** The smoke specs whose suite `defineLanguageSmokeTests` generates, by file name. */
 function generatedSmokeSpecs(): string[] {
-  const importsGenerator =
-    /import\s*\{[^}]*\bdefineLanguageSmokeTests\b[^}]*\}\s*from\s*'\.\.\/\.\.\/helpers\/language-smoke-helpers'/
   return readdirSync(SMOKE_SPECS)
-    .filter((file) => file.endsWith('.e2e.ts'))
-    .filter((file) => importsGenerator.test(readFileSync(path.join(SMOKE_SPECS, file), 'utf8')))
+    .filter((file) => file.endsWith('.e2e.ts') && !CUSTOM_SMOKE_SPECS.includes(file))
     .sort()
 }
 
-test('every smoke spec defineLanguageSmokeTests generates loads flow after its step test', async () => {
-  const specs = generatedSmokeSpecs()
+let generatedSuites: Promise<Map<string, DefinedSuite[]>> | undefined
+
+/**
+ * The suites each generated smoke spec defines, by spec file name. Each spec
+ * is loaded once, here: a module runs its `describe` only when it is first
+ * imported, so loading it again would define nothing.
+ */
+function loadGeneratedSuites(): Promise<Map<string, DefinedSuite[]>> {
+  generatedSuites ??= (async () => {
+    const suites = new Map<string, DefinedSuite[]>()
+    for (const spec of generatedSmokeSpecs()) {
+      // `import()` takes a URL; a Windows path is not one.
+      const url = pathToFileURL(path.join(SMOKE_SPECS, spec)).href
+      suites.set(spec, await defineSuites(() => import(url)))
+    }
+    return suites
+  })()
+  return generatedSuites
+}
+
+test('every generated smoke suite loads flow after its step test', async () => {
+  const smokeSpecs = readdirSync(SMOKE_SPECS)
+  for (const custom of CUSTOM_SMOKE_SPECS) {
+    assert.ok(smokeSpecs.includes(custom), `CUSTOM_SMOKE_SPECS lists ${custom}, which is not a smoke spec`)
+  }
+  const suites = await loadGeneratedSuites()
   // The sudoku suites at least: a scan that found no spec would pass vacuously.
   for (const sudoku of ['c', 'go', 'nim', 'python', 'ruby', 'rust'].map((lang) => `${lang}-sudoku.e2e.ts`)) {
-    assert.ok(specs.includes(sudoku), `precondition: ${sudoku} is generated (found ${JSON.stringify(specs)})`)
+    assert.ok(suites.has(sudoku), `precondition: ${sudoku} is generated (found ${JSON.stringify([...suites.keys()])})`)
+  }
+  for (const spec of FLOW_UNSUPPORTED_SPECS) {
+    assert.ok(suites.has(spec), `FLOW_UNSUPPORTED_SPECS lists ${spec}, which is not a generated smoke spec`)
   }
   const gaps: string[] = []
-  for (const spec of specs) {
-    const suites = await defineSuites(() => import(path.join(SMOKE_SPECS, spec)))
-    assert.equal(suites.length, 1, `${spec} defines one suite`)
-    const gap = flowCheckGap(suites[0])
+  for (const [spec, defined] of suites) {
+    if (defined.length !== 1) {
+      gaps.push(`${spec}: it defines ${defined.length} suites, where a generated spec defines one`)
+      continue
+    }
+    const gap = flowCheckGap(defined[0], FLOW_UNSUPPORTED_SPECS.includes(spec))
     if (gap) {
       gaps.push(`${spec}: ${gap}`)
     }
   }
-  // None of these languages is documented to record no flow, so none may
-  // skip the check: a pending flow test is listed here too.
   assert.deepEqual(gaps, [])
 })
 
 // ---- Running a generated flow test against a fake extension host ----
 
-/** The Python smoke suite's configuration (`python-sudoku.e2e.ts`). */
-const PYTHON: LanguageSmokeConfig = {
-  language: 'Python',
-  traceName: 'python-sudoku',
-  expectedFileName: 'main.py',
-  calltraceFunction: 'solve_sudoku',
-  variableName: 'board',
-  langId: 'Python',
-  terminalText: '1',
-}
+/** The smoke spec whose flow test runs against the fake: its trace stops in solve_sudoku in main.py. */
+const PYTHON_SPEC = 'python-sudoku.e2e.ts'
 
 const MAIN_PY = '/programs/sudoku/main.py'
 
@@ -194,27 +228,11 @@ const IN_SOLVE_SUDOKU: FakeStop = {
   move: { path: MAIN_PY, line: 30, rrTicks: 120, callstackDepth: 2, functionName: 'solve_sudoku', key: '5' },
 }
 
-/**
- * A `FlowUpdate` (the `ct/updated-flow` body) of call `key` of
- * `functionName`, which begins at step `rrTicks` and visits `lines`; trimmed
- * to the fields `checkFlowAtStop` reads, as in `flow-at-stop.test.ts`.
- */
-function flowUpdate(functionName: string, key: string, rrTicks: number, lines: number[]): unknown {
-  const location = { path: MAIN_PY, line: lines[0], functionName, key, rrTicks }
-  return {
-    location,
-    viewUpdates: [{ location, steps: lines.map((position, i) => ({ position, rrTicks: rrTicks + i })) }],
-    error: false,
-    errorMessage: '',
-    finished: true,
-  }
-}
-
 /** The flow of the stop's call: solve_sudoku's call 5, from step 100, over lines 26-34. */
-const SOLVE_SUDOKU_FLOW = flowUpdate('solve_sudoku', '5', 100, [26, 27, 28, 29, 30, 31, 32, 33, 34])
+const SOLVE_SUDOKU_FLOW = flowUpdate(MAIN_PY, 'solve_sudoku', '5', 100, [26, 27, 28, 29, 30, 31, 32, 33, 34])
 
 /** What the replay server serves for a zeroed location: the flow of the call containing step 0. */
-const STEP_0_FLOW = flowUpdate('<toplevel>', '0', 0, [1, 2, 3])
+const STEP_0_FLOW = flowUpdate(MAIN_PY, '<toplevel>', '0', 0, [1, 2, 3])
 
 /** An observer registered through `registerPanelOverride`. */
 interface Observer {
@@ -294,21 +312,49 @@ class FakeExtensionHost {
   }
 }
 
-/** Make WDIO's `browser.executeWorkbench` run its callbacks here, against `host`. */
+/** `value` as it arrives after a trip through JSON, like a value in a proxy message. */
+function overTheWire<T>(value: T): T {
+  // Wrapped, so that `undefined` arrives as `undefined`, as an absent field does.
+  return (JSON.parse(JSON.stringify({ value })) as { value: T }).value
+}
+
+/**
+ * Make WDIO's `browser.executeWorkbench` run its callbacks against `host`
+ * the way wdio-vscode-service runs them in the extension host
+ * (https://webdriver.io/docs/wdio-vscode-service/; its proxy is
+ * `wdio-vscode-service/dist/proxy/index.js`): the callback travels as its
+ * source text and its arguments as JSON; it is evaluated where only globals
+ * are in scope and called with the `vscode` API and the arguments; its
+ * result comes back as JSON, and an error as its message alone. A callback
+ * that uses a variable of its own file, or a helper the `tsx` loader adds to
+ * it (`__name`), therefore fails here as it fails in VS Code.
+ */
 function runWorkbenchIn(host: FakeExtensionHost): void {
   _setGlobal('browser', {
-    executeWorkbench(callback: (vscode: unknown, ...args: unknown[]) => unknown, ...args: unknown[]): unknown {
-      // The callbacks race each request against a timer they never clear.
-      // In the extension host it lapses unseen; here it would hold the test
-      // process open until it fires, so the timers a callback starts before
-      // its first `await` (every one, on these paths) are unref'd.
-      const setTimeoutHere = globalThis.setTimeout
-      globalThis.setTimeout = ((handler: (...a: unknown[]) => void, ms?: number, ...rest: unknown[]) =>
-        setTimeoutHere(handler, ms, ...rest).unref()) as unknown as typeof setTimeout
+    async executeWorkbench(callback: (...args: unknown[]) => unknown, ...args: unknown[]): Promise<unknown> {
+      const source = callback.toString()
+      const sent = overTheWire(args)
       try {
-        return callback(host.vscode, ...args)
-      } finally {
-        globalThis.setTimeout = setTimeoutHere
+        // The callbacks race each request against a timer they never clear.
+        // In the extension host it lapses unseen; here it would hold the
+        // test process open until it fires, so the timers a callback starts
+        // before its first `await` are unref'd
+        // (https://nodejs.org/api/timers.html#timeoutunref): all of them, on
+        // the paths these tests take.
+        const setTimeoutHere = globalThis.setTimeout
+        globalThis.setTimeout = ((handler: (...a: unknown[]) => void, ms?: number, ...rest: unknown[]) =>
+          setTimeoutHere(handler, ms, ...rest).unref()) as unknown as typeof setTimeout
+        let result: unknown
+        try {
+          // An indirect eval evaluates the source in the global scope, not in this module's.
+          result = (0, eval)(source).call(globalThis, host.vscode, ...sent)
+        } finally {
+          globalThis.setTimeout = setTimeoutHere
+        }
+        return overTheWire(await result)
+      } catch (err) {
+        // Only the message comes back (the proxy sends `err.message`).
+        throw new Error((err as Error).message)
       }
     },
   }, false)
@@ -329,13 +375,14 @@ async function stoppedSession(answerFlow: (args: any) => unknown, reportStop = t
   return host
 }
 
-/** The runnable flow test `defineLanguageSmokeTests` generates for `config`. */
-async function flowTestOf(config: LanguageSmokeConfig): Promise<() => unknown> {
-  const [suite] = await defineSuites(() => defineLanguageSmokeTests(config))
+/** The runnable flow test of the suite the smoke spec `spec` generates. */
+async function flowTestOf(spec: string): Promise<() => unknown> {
+  const [suite] = (await loadGeneratedSuites()).get(spec) ?? []
+  assert.ok(suite, `${spec} defines a suite`)
   const flow = suite.tests.find((t) => t.title === FLOW_TEST)
   assert.ok(
     flow?.body,
-    `the ${config.language} suite has a runnable '${FLOW_TEST}' test: ${JSON.stringify(suite.tests.map((t) => t.title))}`,
+    `${spec} has a runnable '${FLOW_TEST}' test: ${JSON.stringify(suite.tests.map((t) => t.title))}`,
   )
   return flow.body
 }
@@ -346,7 +393,7 @@ function flowRequests(host: FakeExtensionHost): unknown[] {
 }
 
 test('the flow test requests the flow of the current stop, and passes when it is the stop\'s', async () => {
-  const flowTest = await flowTestOf(PYTHON)
+  const flowTest = await flowTestOf(PYTHON_SPEC)
   const host = await stoppedSession(() => SOLVE_SUDOKU_FLOW)
   await flowTest()
   assert.deepEqual(flowRequests(host), [
@@ -355,7 +402,7 @@ test('the flow test requests the flow of the current stop, and passes when it is
 })
 
 test('the flow test fails on a non-empty flow of another call', async () => {
-  const flowTest = await flowTestOf(PYTHON)
+  const flowTest = await flowTestOf(PYTHON_SPEC)
   await stoppedSession(() => STEP_0_FLOW)
   await assert.rejects(
     async () => flowTest(),
@@ -364,7 +411,7 @@ test('the flow test fails on a non-empty flow of another call', async () => {
 })
 
 test('the flow test fails when the adapter fails ct/load-flow', async () => {
-  const flowTest = await flowTestOf(PYTHON)
+  const flowTest = await flowTestOf(PYTHON_SPEC)
   await stoppedSession(() => {
     throw new Error('no flow at step 120')
   })
@@ -372,7 +419,7 @@ test('the flow test fails when the adapter fails ct/load-flow', async () => {
 })
 
 test('the flow test fails, sending nothing, when the adapter has reported no stop', async () => {
-  const flowTest = await flowTestOf(PYTHON)
+  const flowTest = await flowTestOf(PYTHON_SPEC)
   const host = await stoppedSession(() => SOLVE_SUDOKU_FLOW, false)
   await assert.rejects(async () => flowTest(), /no ct\/complete-move has been observed/)
   assert.deepEqual(flowRequests(host), [])
@@ -380,18 +427,31 @@ test('the flow test fails, sending nothing, when the adapter has reported no sto
 
 // ---- The opt-out ----
 
+/** A configuration for the opt-out tests, which only define suites. */
+const EXAMPLE: LanguageSmokeConfig = {
+  language: 'Example',
+  traceName: 'example-program',
+  expectedFileName: 'main.example',
+  calltraceFunction: 'compute',
+  variableName: 'total',
+  langId: 'Example',
+}
+
 test('a language documented to record no flow gets a pending flow test that says why', async () => {
   const reason = 'its recorder writes events only'
-  const [suite] = await defineSuites(() => defineLanguageSmokeTests({ ...PYTHON, flowUnsupported: reason }))
+  const [suite] = await defineSuites(() => defineLanguageSmokeTests({ ...EXAMPLE, flowUnsupported: reason }))
   const flowTests = suite.tests.filter((t) => t.title.startsWith(FLOW_TEST))
   assert.deepEqual(flowTests.map((t) => ({ title: t.title, runnable: t.body !== undefined })), [
     { title: `${FLOW_TEST} (not checked: ${reason})`, runnable: false },
   ])
+  // A smoke spec may have it only when FLOW_UNSUPPORTED_SPECS lists the spec.
+  assert.match(flowCheckGap(suite) ?? '', /its flow test is pending/)
+  assert.equal(flowCheckGap(suite, true), undefined)
 })
 
 test('an opt-out that gives no reason does not skip the flow check', async () => {
   for (const flowUnsupported of ['', '   ']) {
-    const [suite] = await defineSuites(() => defineLanguageSmokeTests({ ...PYTHON, flowUnsupported }))
+    const [suite] = await defineSuites(() => defineLanguageSmokeTests({ ...EXAMPLE, flowUnsupported }))
     assert.equal(flowCheckGap(suite), undefined, `flowUnsupported: ${JSON.stringify(flowUnsupported)}`)
   }
 })
