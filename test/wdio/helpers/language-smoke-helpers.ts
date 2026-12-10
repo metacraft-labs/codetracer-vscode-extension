@@ -79,6 +79,14 @@ export interface LanguageSmokeConfig {
    *  returns empty locals at most step positions. The test still runs
    *  (not skipped) and will catch regressions in the DAP protocol. */
   localsResponseOnly?: boolean
+  /** Why this suite does not check that flow loads. Set it only for a
+   *  language whose traces are documented to carry no flow, and say where
+   *  that is documented. The flow test is then registered pending, titled
+   *  with this reason, so the report lists flow as not checked instead of
+   *  passed. A language whose flow merely fails keeps the check: that
+   *  failure is what the smoke test is for. An empty or blank reason does
+   *  not opt out. */
+  flowUnsupported?: string
 }
 
 // ---- Individual assertion functions ----
@@ -310,7 +318,8 @@ export async function assertFlowAtCurrentStop(
 }
 
 /** Verify the flow of the current stop loads (Playwright's
- *  `assertFlowValueVisible`): see `assertFlowAtCurrentStop`. */
+ *  `assertFlowValueVisible`): see `assertFlowAtCurrentStop`. Every suite
+ *  `defineLanguageSmokeTests` generates runs it after its step test. */
 export async function assertFlowLoads(
   session: DebugSession,
 ): Promise<void> {
@@ -339,8 +348,14 @@ export async function assertTerminalContains(
 /**
  * Define a complete language smoke test suite.
  *
- * Generates a Mocha `describe()` block with ~8 standardized tests that
- * verify the core debugging experience for a given language. Tests are
+ * Generates a Mocha `describe()` block of standardized tests that verify
+ * the core debugging experience for a given language, in this order: the
+ * session starts (and, with `jumpToCalltraceFunction`, jumps to that
+ * function), the editor opens the source file, DAP reports a thread, events
+ * load, the calltrace contains the function, a step stays in the trace, the
+ * flow of the stop it reaches loads (`assertFlowLoads`, unless
+ * `flowUnsupported`), the locals list the variable, and, when configured,
+ * the terminal and the event log contain their texts. Tests are
  * skipped if the trace hasn't been recorded (sibling repo not available).
  *
  * Usage:
@@ -437,6 +452,21 @@ export function defineLanguageSmokeTests(config: LanguageSmokeConfig): void {
     it(`can ${config.useStepIn ? 'step-in' : 'step-over'} and remain in the trace`, async () => {
       await assertStepWorks(session, config.useStepIn)
     })
+
+    // The flow of the stop the step left the session at: `ct/load-flow` for
+    // that stop must be answered on `ct/updated-flow` with the flow of the
+    // stop's own call (`assertFlowLoads`). The extension's flow pane sends
+    // the same request at every stop, so it does not move the session: the
+    // locals test below starts from the stop the step reached, as before.
+    const flowUnsupported = config.flowUnsupported?.trim()
+    if (flowUnsupported) {
+      // Pending rather than passing: the report lists flow as not checked, and why.
+      it(`loads flow at the current stop (not checked: ${flowUnsupported})`)
+    } else {
+      it('loads flow at the current stop', async () => {
+        await assertFlowLoads(session)
+      })
+    }
 
     it(config.localsResponseOnly
       ? `loads locals (${config.language} rr replay — variable assertion deferred)`
