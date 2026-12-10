@@ -24,6 +24,7 @@ import {
 import { resolveTracePath, traceExists } from './trace-utils'
 import { lastMove, type DapResult } from './dap-client'
 import { checkFlowAtStop } from './flow-at-stop'
+import { localMismatch } from './locals'
 
 // ---- Configuration ----
 
@@ -165,31 +166,53 @@ export async function assertCalltraceContains(
   }
 }
 
-/** Verify locals contain a known variable name. */
+/**
+ * Load the locals at the current position and fail unless they list the
+ * variable named exactly `variableName`, displaying exactly `expectedValue`
+ * when one is given (`localMismatch` in `locals.ts`). The response is written
+ * to `diagFile` first, so a failure leaves it behind for inspection.
+ */
+async function expectLocal(
+  session: DebugSession,
+  langId: string,
+  diagFile: string,
+  variableName: string,
+  expectedValue?: string,
+): Promise<void> {
+  const result = await session.loadLocals({ lang: langId, countBudget: 100, depthLimit: 3 })
+  if (!result.ok) {
+    console.warn('Locals request failed:', result.error)
+  }
+  expect(result.ok).toBe(true)
+  writeDiag(diagFile, result.data ?? null)
+  // `undefined` when the variable is listed (with the expected value); a
+  // failure prints the reason, which names every variable the response held.
+  expect(localMismatch(result.data, variableName, expectedValue)).toBeUndefined()
+}
+
+/**
+ * Verify the locals list the variable named exactly `variableName`.
+ *
+ * The name is matched against each listed local (`findLocal` in `locals.ts`),
+ * not searched for in the serialized response: that search passes for `a` on
+ * `{"locals":[]}` and for any name contained in another local's name.
+ */
 export async function assertLocalsContainVariable(
   session: DebugSession,
   variableName: string,
   langId: string,
 ): Promise<void> {
-  const result = await session.loadLocals({ lang: langId, countBudget: 100, depthLimit: 3 })
-  if (result.ok && result.data) {
-    const dataStr = JSON.stringify(result.data)
-    writeDiag('locals.json', result.data)
-    expect(dataStr).toContain(variableName)
-  } else {
-    console.warn('Locals did not return inline data:', result.error)
-    expect(result.ok).toBe(true)
-  }
+  await expectLocal(session, langId, 'locals.json', variableName)
 }
 
 /**
- * Verify locals contain a variable with a specific expected value.
+ * Verify the locals list the variable named exactly `variableName`, and that
+ * it displays exactly `expectedValue`.
  *
- * This is a stricter alternative to `assertLocalsContainVariable` — it checks
- * both the variable name AND its value. The value comparison is performed as a
- * substring match against the JSON-serialised locals payload so that it works
- * regardless of the exact DAP response structure (nested `value` field, inline
- * string representation, etc.).
+ * This is a stricter alternative to `assertLocalsContainVariable`. The value
+ * compared is the text the matching local itself displays (`displayValue` in
+ * `locals.ts`: its integer, raw word, text, float or char), so a value held by
+ * another local, or occurring anywhere else in the response, does not count.
  */
 export async function assertLocalsContainVariableWithValue(
   session: DebugSession,
@@ -197,41 +220,7 @@ export async function assertLocalsContainVariableWithValue(
   expectedValue: string,
   langId: string,
 ): Promise<void> {
-  const result = await session.loadLocals({ lang: langId, countBudget: 100, depthLimit: 3 })
-  expect(result.ok).toBe(true)
-
-  if (result.ok && result.data) {
-    const dataStr = JSON.stringify(result.data)
-    writeDiag('locals-with-value.json', result.data)
-
-    // First verify the variable name exists in the response.
-    expect(dataStr).toContain(variableName)
-
-    // Then verify the expected value also appears. Because the DAP response
-    // format varies (e.g. `{ name: "x", value: "42" }` vs a nested object),
-    // we check for the value as a substring of the full JSON payload.
-    expect(dataStr).toContain(expectedValue)
-
-    // If we have a structured locals array, also log the matching variable for
-    // diagnostic purposes.
-    if (result.data.locals && Array.isArray(result.data.locals)) {
-      const matching = result.data.locals.filter(
-        (l: any) => {
-          const name = l.name ?? l.variable_name ?? ''
-          return name === variableName || String(name).includes(variableName)
-        },
-      )
-      for (const v of matching) {
-        console.log(
-          `  [assertLocalsContainVariableWithValue] ${v.name ?? v.variable_name}: ` +
-          JSON.stringify(v.value ?? v).substring(0, 120),
-        )
-      }
-    }
-  } else {
-    console.warn('Locals did not return inline data:', result.error)
-    expect(result.ok).toBe(true)
-  }
+  await expectLocal(session, langId, 'locals-with-value.json', variableName, expectedValue)
 }
 
 /** Whether a call-trace `Call` is a call of `functionName`: its name is
