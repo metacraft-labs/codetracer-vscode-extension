@@ -74,3 +74,39 @@ export function listLocals(response: unknown): ListedLocal[] {
 export function findLocal(response: unknown, name: string): ListedLocal | undefined {
   return listLocals(response).find(local => local.name === name)
 }
+
+/**
+ * Why a `ct/load-locals` response body fails to list the variable named
+ * exactly `name` (displaying exactly `expectedValue`, when given), or
+ * `undefined` when it lists it.
+ *
+ * The variable is looked up with `findLocal`, so a longer name that merely
+ * contains `name` does not count; the value is compared with the whole text
+ * the variable displays (`displayValue`), so `'1'` does not match `'10'` and
+ * a value held by another variable does not count. The message names every
+ * listed variable with its value, so a failing assertion shows what the
+ * response held instead.
+ */
+export function localMismatch(response: unknown, name: string, expectedValue?: string): string | undefined {
+  const listed = listLocals(response)
+  const seen = listed.length === 0
+    ? 'no variables'
+    : listed.map(local => `${local.name} = ${quoted(local.value)}`).join(', ')
+  const found = findLocal(response, name)
+  if (found === undefined) {
+    return `no local named ${quoted(name)} is listed; the response lists ${seen}`
+  }
+  if (expectedValue !== undefined && found.value !== expectedValue) {
+    return `local ${quoted(name)} displays ${quoted(found.value)}, not ${quoted(expectedValue)}; ` +
+      `the response lists ${seen}`
+  }
+  return undefined
+}
+
+/**
+ * `text` in single quotes, so an empty value stays visible in a message and
+ * the message reads cleanly inside the double quotes `expect` prints it in.
+ */
+function quoted(text: string): string {
+  return `'${text}'`
+}

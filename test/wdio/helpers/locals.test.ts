@@ -11,7 +11,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { displayValue, findLocal, listLocals } from './locals'
+import { displayValue, findLocal, listLocals, localMismatch } from './locals'
 
 /** A `ct/load-locals` entry as the DAP server sends it, trimmed to the fields read. */
 function local(expression: string, value: Record<string, string>): Record<string, unknown> {
@@ -75,4 +75,41 @@ test('displayValue prefers the integer, then the raw word, then text, float and 
   assert.equal(displayValue({ i: 10 }), '', 'a non-string field is not displayed')
   assert.equal(displayValue(undefined), '')
   assert.equal(displayValue('10'), '')
+})
+
+// ---- localMismatch ----
+
+test('localMismatch reports the empty response, although its JSON contains an "a"', () => {
+  assert.equal(localMismatch({ locals: [] }, 'a'), "no local named 'a' is listed; the response lists no variables")
+})
+
+test('localMismatch reports a name only contained in longer names, listing what was there', () => {
+  const noA = { locals: [local('storedA', { r: '0xa' }), local('result', { i: '0' })] }
+  assert.equal(
+    localMismatch(noA, 'a'),
+    "no local named 'a' is listed; the response lists storedA = '0xa', result = '0'",
+  )
+})
+
+test('localMismatch accepts an exactly named local, with or without an expected value', () => {
+  assert.equal(localMismatch(IN_COMPUTE, 'a'), undefined)
+  assert.equal(localMismatch(IN_COMPUTE, 'a', '10'), undefined)
+  assert.equal(localMismatch(IN_COMPUTE, 'storedA', '0xa'), undefined)
+})
+
+test('localMismatch compares the named local\'s whole displayed value', () => {
+  // "20" is listed, but as b's value; "1" is part of a's "10".
+  assert.match(localMismatch(IN_COMPUTE, 'a', '20') ?? '', /^local 'a' displays '10', not '20'; /)
+  assert.match(localMismatch(IN_COMPUTE, 'a', '1') ?? '', /^local 'a' displays '10', not '1'; /)
+})
+
+test('localMismatch shows an empty displayed value', () => {
+  const blank = { locals: [{ expression: 'a', value: {} }] }
+  assert.equal(localMismatch(blank, 'a', '10'), "local 'a' displays '', not '10'; the response lists a = ''")
+})
+
+test('localMismatch treats a malformed or missing response as listing nothing', () => {
+  for (const response of [undefined, null, 'locals', { locals: 'a' }, {}]) {
+    assert.equal(localMismatch(response, 'a'), "no local named 'a' is listed; the response lists no variables")
+  }
 })
