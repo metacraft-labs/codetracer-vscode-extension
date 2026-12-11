@@ -80,6 +80,16 @@ export interface LanguageSmokeConfig {
    *  returns empty locals at most step positions. The test still runs
    *  (not skipped) and will catch regressions in the DAP protocol. */
   localsResponseOnly?: boolean
+  /** Why this suite does not check that flow loads. Set it only for a
+   *  language whose traces are documented to carry no flow, and say where
+   *  that is documented. The flow test is then registered pending, titled
+   *  with this reason, so the report lists flow as not checked instead of
+   *  passed. A language whose flow merely fails keeps the check: that
+   *  failure is what the smoke test is for. An empty or blank reason does
+   *  not opt out. A smoke spec that sets it must also be listed in
+   *  `FLOW_UNSUPPORTED_SPECS` (`language-smoke-suite.test.ts`), whose test
+   *  otherwise fails on the pending flow test. */
+  flowUnsupported?: string
 }
 
 // ---- Individual assertion functions ----
@@ -315,12 +325,15 @@ export async function assertFlowAtCurrentStop(
 }
 
 /** Verify the flow of the current stop loads (Playwright's
- *  `assertFlowValueVisible`): see `assertFlowAtCurrentStop`. */
+ *  `assertFlowValueVisible`): see `assertFlowAtCurrentStop`, which writes
+ *  the flow to `diagName`. Every suite `defineLanguageSmokeTests` generates
+ *  runs it after its step test, unless `flowUnsupported`. */
 export async function assertFlowLoads(
   session: DebugSession,
+  diagName = 'flow.json',
 ): Promise<void> {
   const result = await session.loadFlow(0)
-  await assertFlowAtCurrentStop(session, result, 'flow.json')
+  await assertFlowAtCurrentStop(session, result, diagName)
 }
 
 /** Verify terminal output contains expected text. */
@@ -344,9 +357,16 @@ export async function assertTerminalContains(
 /**
  * Define a complete language smoke test suite.
  *
- * Generates a Mocha `describe()` block with ~8 standardized tests that
- * verify the core debugging experience for a given language. Tests are
- * skipped if the trace hasn't been recorded (sibling repo not available).
+ * Generates a Mocha `describe()` block of standardized tests that verify
+ * the core debugging experience for a given language, in this order: the
+ * session starts (and, with `jumpToCalltraceFunction`, jumps to that
+ * function), the editor opens the source file, DAP reports a thread, events
+ * load, the calltrace contains the function, a step stays in the trace, the
+ * flow of the stop it reaches loads (`assertFlowLoads`, unless
+ * `flowUnsupported`), the locals load and, unless `localsResponseOnly`, list
+ * the variable, and, when configured, the terminal and the event log contain
+ * their texts. Tests are skipped if the trace hasn't been recorded (sibling
+ * repo not available).
  *
  * Usage:
  * ```typescript
@@ -442,6 +462,24 @@ export function defineLanguageSmokeTests(config: LanguageSmokeConfig): void {
     it(`can ${config.useStepIn ? 'step-in' : 'step-over'} and remain in the trace`, async () => {
       await assertStepWorks(session, config.useStepIn)
     })
+
+    // The flow of the stop the step left the session at: `ct/load-flow` for
+    // that stop must be answered on `ct/updated-flow` with the flow of the
+    // stop's own call (`assertFlowLoads`). Loading flow is a query, which
+    // CodeTracer's own flow pane sends at every stop (its stop loader calls
+    // `requestWindow` of the flow view model once per stop, codetracer
+    // `src/frontend/viewmodel/viewmodels/flow_vm.nim`), so the session does
+    // not move: the locals test below starts from the stop the step reached.
+    const flowUnsupported = config.flowUnsupported?.trim()
+    if (flowUnsupported) {
+      // A test with no function is pending (https://mochajs.org/#pending-tests):
+      // the report lists flow as not checked, and why, instead of passed.
+      it(`loads flow at the current stop (not checked: ${flowUnsupported})`)
+    } else {
+      it('loads flow at the current stop', async () => {
+        await assertFlowLoads(session, `${config.language.toLowerCase()}-flow.json`)
+      })
+    }
 
     it(config.localsResponseOnly
       ? `loads locals (${config.language} rr replay — variable assertion deferred)`

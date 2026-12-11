@@ -16,6 +16,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { checkFlowAtStop, loadFlowArguments, type TrackedMove } from './flow-at-stop'
+import { flowUpdate as flowUpdateIn } from './flow-fixtures'
 
 const COMPUTE_PATH = '/fixtures/FlowTest.sol'
 
@@ -31,16 +32,9 @@ const AT_COMPUTE_BREAKPOINT: TrackedMove = {
 /** The DAP stop at the same place (`DebugSession.currentStop()`). */
 const COMPUTE_STOP = { line: 14, frame: 'compute' }
 
+/** A flow update of FlowTest.sol (`flowUpdate` in `flow-fixtures.ts`). */
 function flowUpdate(functionName: string, key: string, rrTicks: number, lines: number[]): any {
-  const location = { path: COMPUTE_PATH, line: lines[0], functionName, key, rrTicks }
-  return {
-    location,
-    viewUpdates: [{ location, steps: lines.map((position, i) => ({ position, rrTicks: rrTicks + i })) }],
-    error: false,
-    errorMessage: '',
-    finished: true,
-    mode: 'call',
-  }
+  return flowUpdateIn(COMPUTE_PATH, functionName, key, rrTicks, lines)
 }
 
 /** compute()'s flow: the call begins at step 18 and visits lines 12-16. */
