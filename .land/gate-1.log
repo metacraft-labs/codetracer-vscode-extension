@@ -1,0 +1,1893 @@
+# Landing gate log 1 — batch b-codetracer-vscode-extension-1 (lander cloud-land-5)
+# repository: metacraft-labs/codetracer-vscode-extension   branch: claude/land-codetracer-vscode-extension-1
+started: 2026-12-11T19:01:12Z
+
+== MERGE
+base: agents @ 163b844039a020adfa467a33525ec246e417b085
+input 1: claude/assert-events-populated-fix-3uhkuh @ 87cd1c2aa0e9f1a4cb779bf0a1123435f5b3d0a3 -> merge d7e83cf1f6d34d3d5d7c9ba7c86a4f50173be2bd (clean)
+input 2: claude/wdio-smoke-flow-loading-rhcr2j @ b65c510080fdc08c4f59a3e512c5677cb7b6a734 -> merge 980a6213882c92564912923e69cd2d2cbf422546
+         conflict in .agents/codebase-insights.txt (both inputs appended notes at the end of the file);
+         resolved by keeping all three notes unchanged, input 1's then input 2's (== git merge-file --union);
+         the record is in the body of merge 980a621. No generated file conflicted.
+git rev-parse HEAD (gate checkout, at start): 980a6213882c92564912923e69cd2d2cbf422546
+tested tree (git rev-parse HEAD^{tree}): a2310671959f9545e6ea3c1a7e2d2f43b57b8bb9
+root checkout /home/user/codetracer-vscode-extension HEAD 980a6213882c92564912923e69cd2d2cbf422546 tree a2310671959f9545e6ea3c1a7e2d2f43b57b8bb9
+
+== ENVIRONMENT
+host: Ubuntu 24.04.5 LTS, kernel 6.18.44-fc-v1523, 4 vCPU, 15 GB RAM, no swap
+user: every step runs as the unprivileged user 'gate' (uid 30033), never as root (landing convention (a)),
+      in its own clone /home/gate/codetracer-vscode-extension of the merged commit (owned by gate; same HEAD and tree as above),
+      through: runuser -u gate -- env -i HOME=/home/gate … PATH=/usr/bin:/bin timeout <s> bash -lc 'source ~/gate-env.sh && cd <clone> && <command>'
+      (~/gate-env.sh sets only the session's HTTPS proxy relay and the system CA bundle).
+dev shell: every 'just' recipe runs inside the repository's flake dev shell, entered as CI's 'dev-exec just <recipe>' does,
+      with /opt/gate/nixdev.sh = nix develop --no-write-lock-file --override-input flake-utils git+https://github.com/numtide/flake-utils?rev=11707dc2f618dd54ca8739b309ec4fc024de578b&shallow=1 --override-input flake-utils/systems git+https://github.com/nix-systems/default?rev=da67096a3b9bf56a91d16901293e51ba5b49a27e&shallow=1 --override-input nixpkgs git+https://github.com/NixOS/nixpkgs?rev=fdc7b8f7b30fdbedec91b71ed82f36e1637483ed&shallow=1
+      (rule 8: the proxy refuses github: tarballs; each override is the same rev as flake.lock, and the fetched
+      sources have the lock's narHashes: their store paths are the ones flake.lock names). flake.lock is not written.
+      Dev shell rooted at /root/devshell/profile. nix-daemon started so the unprivileged user can use the store.
+dev shell tools (probed as gate):
+  CodeTracer Extension Dev Shell: Node v22.22.1
+  id: gate 30033
+  nix: nix (Nix) 2.34.6
+  node: /nix/store/q04hinixx2jzv5ap76zv61c8fyx9ajbv-nodejs-22.22.1/bin/node v22.22.1
+  npm: 10.9.4
+  just: /nix/store/rqxlmzfp42kad0n04fcikhyi17jklabl-just-1.47.1/bin/just just 1.47.1
+  code-insiders: /nix/store/wfw717jma8kaqgb50pmc5nml9d236khr-vscode-insiders-latest/bin/code-insiders
+  electron: /nix/store/wfw717jma8kaqgb50pmc5nml9d236khr-vscode-insiders-latest/lib/vscode/code-insiders
+  1.104.0-insider f220831ea2d946c0dcb0f3eaa480eb435a2c1260 
+  chromedriver: /nix/store/hh8ykw53jaid008n4yqhbfwzl9pdzra3-chromedriver-138.0.7204.94/bin/chromedriver ChromeDriver 138.0.7204.94 (545025748884
+  Xvfb: /nix/store/g88acx6rngz2vsvf65cx56vk41n9r7gm-xorg-server-21.1.21/bin/Xvfb
+  FONTCONFIG_FILE: /nix/store/zb08dkb4c6f15zs71k3q6y0y67a7pghx-fonts.conf
+  fc-match sans: /usr/share/fonts/opentype/inter/Inter-Regular.otf
+  cc: /nix/store/hb2bs5fg5wkm04x565737qd5nh2hy5nk-gcc-wrapper-15.2.0/bin/cc gcc (GCC) 15.2.0
+  python3: /usr/bin/python3 Python 3.13.18
+  git: git version 2.43.0
+pre-commit: pre-commit 4.7.0 in a venv for gate (PyPI; the repo names prek or pre-commit; none is preinstalled)
+
+== GATE DEFINITION (what the repository declares) and which steps this VM runs
+sources: .github/workflows/ci.yml (jobs build, windows-build, wdio-smoke, wdio-integration), justfile 'test' recipe,
+         .pre-commit-config.yaml (check-added-large-files --maxkb=1024, ban-added-ct-recordings), AGENTS.md.
+no format check is declared: the pre-commit config records that its formatter tier is not adopted; lint is eslint.
+steps run below, in order (as gate, on the merged tree):
+  install, lint, compile-ts, compile-wdio, test-wdio-helpers, test-record-test-traces, test-scenarios-sibling-pin  (CI build job)
+  restore-ct_vscode, test-wdio-smoke, test-vscode, test-vscode-control                                         (CI wdio-smoke job)
+  test-dev-shell, test-prepare-wdio-codetracer-bin                                                             ('just test')
+  pre-commit (both hooks, on the staged merge result: HEAD soft-reset to base, index = merged tree)          (.pre-commit-config.yaml)
+  test-stylus-fixture, test-wdio ('just test'): attempted last so their failures are on record; they need
+     sibling checkouts and tools this VM does not have (see NOT RUN at the end), and count as NOT RUN.
+
+=== STEP: install
+command: /opt/gate/nixdev.sh --command just install
+as: gate (uid 30033) via: runuser -u gate -- env -i … timeout --kill-after=30 900 bash -lc 'source ~/gate-env.sh && cd /home/gate/codetracer-vscode-extension && <command>'
+HEAD: 980a6213882c92564912923e69cd2d2cbf422546  tree: a2310671959f9545e6ea3c1a7e2d2f43b57b8bb9
+start: 2026-12-11T19:01:12Z
+--- output
+warning: not writing modified lock file of flake 'git+file:///home/gate/codetracer-vscode-extension':
+• Updated input 'flake-utils':
+    'github:numtide/flake-utils/11707dc2f618dd54ca8739b309ec4fc024de578b?narHash=sha256-l0KFg5HjrsfsO/JpG%2Br7fRrqm12kzFHyUHqHCVpMMbI%3D' (2024-11-13)
+  → 'git+https://github.com/numtide/flake-utils?ref=refs/heads/main&rev=11707dc2f618dd54ca8739b309ec4fc024de578b&shallow=1' (2024-11-13)
+• Updated input 'flake-utils/systems':
+    'github:nix-systems/default/da67096a3b9bf56a91d16901293e51ba5b49a27e?narHash=sha256-Vy1rq5AaRuLzOxct8nz4T6wlgyUR7zLU309k9mBC768%3D' (2023-04-09)
+  → 'git+https://github.com/nix-systems/default?ref=refs/heads/main&rev=da67096a3b9bf56a91d16901293e51ba5b49a27e&shallow=1' (2023-04-09)
+• Updated input 'nixpkgs':
+    'github:NixOS/nixpkgs/fdc7b8f7b30fdbedec91b71ed82f36e1637483ed?narHash=sha256-a%2B%2BtZ1RQsDb1I0NHrFwdGuRlR5TORvCEUksM459wKUA%3D' (2026-03-23)
+  → 'git+https://github.com/NixOS/nixpkgs?ref=refs/heads/master&rev=fdc7b8f7b30fdbedec91b71ed82f36e1637483ed&shallow=1' (2026-03-23)
+evaluation warning: The xorg package set has been deprecated, 'xorg.libX11' has been renamed to 'libx11'
+evaluation warning: The xorg package set has been deprecated, 'xorg.xorgserver' has been renamed to 'xorg-server'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libXcomposite' has been renamed to 'libxcomposite'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libXdamage' has been renamed to 'libxdamage'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libXext' has been renamed to 'libxext'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libXfixes' has been renamed to 'libxfixes'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libXrandr' has been renamed to 'libxrandr'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libX11' has been renamed to 'libx11'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libXcomposite' has been renamed to 'libxcomposite'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libXdamage' has been renamed to 'libxdamage'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libXext' has been renamed to 'libxext'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libXfixes' has been renamed to 'libxfixes'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libXrandr' has been renamed to 'libxrandr'
+CodeTracer Extension Dev Shell: Node v22.22.1
+npm ci
+npm warn deprecated whatwg-encoding@3.1.1: Use @exodus/bytes instead for a more spec-conformant and faster implementation
+npm warn deprecated wrench@1.3.9: wrench.js is deprecated! You should check out fs-extra (https://github.com/jprichardson/node-fs-extra) for any operations you were using wrench for. Thanks for all the usage over the years.
+npm warn deprecated inflight@1.0.6: This module is not supported, and leaks memory. Do not use it. Check out lru-cache if you want a good and tested way to coalesce async requests by a key value, which is much more comprehensive and powerful.
+npm warn deprecated glob@7.2.3: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
+npm warn deprecated glob@10.5.0: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
+npm warn deprecated glob@8.1.0: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
+
+added 834 packages, and audited 835 packages in 50s
+
+186 packages are looking for funding
+  run `npm fund` for details
+
+63 vulnerabilities (1 low, 30 moderate, 27 high, 5 critical)
+
+To address issues that do not require attention, run:
+  npm audit fix
+
+To address all issues possible (including breaking changes), run:
+  npm audit fix --force
+
+Some issues need review, and may require choosing
+a different dependency.
+
+Run `npm audit` for details.
+npm notice
+npm notice New major version of npm available! 10.9.4 -> 12.2.3
+npm notice Changelog: https://github.com/npm/cli/releases/tag/v12.2.3
+npm notice To update run: npm install -g npm@12.2.3
+npm notice
+--- end
+exit: 0  duration: 59s  end: 2026-12-11T19:02:11Z  [install]
+
+=== STEP: lint
+command: /opt/gate/nixdev.sh --command just lint
+as: gate (uid 30033) via: runuser -u gate -- env -i … timeout --kill-after=30 600 bash -lc 'source ~/gate-env.sh && cd /home/gate/codetracer-vscode-extension && <command>'
+HEAD: 980a6213882c92564912923e69cd2d2cbf422546  tree: a2310671959f9545e6ea3c1a7e2d2f43b57b8bb9
+start: 2026-12-11T19:02:11Z
+--- output
+warning: not writing modified lock file of flake 'git+file:///home/gate/codetracer-vscode-extension':
+• Updated input 'flake-utils':
+    'github:numtide/flake-utils/11707dc2f618dd54ca8739b309ec4fc024de578b?narHash=sha256-l0KFg5HjrsfsO/JpG%2Br7fRrqm12kzFHyUHqHCVpMMbI%3D' (2024-11-13)
+  → 'git+https://github.com/numtide/flake-utils?ref=refs/heads/main&rev=11707dc2f618dd54ca8739b309ec4fc024de578b&shallow=1' (2024-11-13)
+• Updated input 'flake-utils/systems':
+    'github:nix-systems/default/da67096a3b9bf56a91d16901293e51ba5b49a27e?narHash=sha256-Vy1rq5AaRuLzOxct8nz4T6wlgyUR7zLU309k9mBC768%3D' (2023-04-09)
+  → 'git+https://github.com/nix-systems/default?ref=refs/heads/main&rev=da67096a3b9bf56a91d16901293e51ba5b49a27e&shallow=1' (2023-04-09)
+• Updated input 'nixpkgs':
+    'github:NixOS/nixpkgs/fdc7b8f7b30fdbedec91b71ed82f36e1637483ed?narHash=sha256-a%2B%2BtZ1RQsDb1I0NHrFwdGuRlR5TORvCEUksM459wKUA%3D' (2026-03-23)
+  → 'git+https://github.com/NixOS/nixpkgs?ref=refs/heads/master&rev=fdc7b8f7b30fdbedec91b71ed82f36e1637483ed&shallow=1' (2026-03-23)
+CodeTracer Extension Dev Shell: Node v22.22.1
+npm run lint
+
+> ct-vscode@0.0.1 lint
+> eslint src
+
+
+/home/gate/codetracer-vscode-extension/src/test/extension.test.ts
+  63:3  warning  Unused eslint-disable directive (no problems were reported from '@typescript-eslint/no-require-imports')
+
+✖ 1 problem (0 errors, 1 warning)
+  0 errors and 1 warning potentially fixable with the `--fix` option.
+
+--- end
+exit: 0  duration: 7s  end: 2026-12-11T19:02:18Z  [lint]
+
+=== STEP: compile-ts
+command: /opt/gate/nixdev.sh --command just compile-ts
+as: gate (uid 30033) via: runuser -u gate -- env -i … timeout --kill-after=30 600 bash -lc 'source ~/gate-env.sh && cd /home/gate/codetracer-vscode-extension && <command>'
+HEAD: 980a6213882c92564912923e69cd2d2cbf422546  tree: a2310671959f9545e6ea3c1a7e2d2f43b57b8bb9
+start: 2026-12-11T19:02:18Z
+--- output
+warning: not writing modified lock file of flake 'git+file:///home/gate/codetracer-vscode-extension':
+• Updated input 'flake-utils':
+    'github:numtide/flake-utils/11707dc2f618dd54ca8739b309ec4fc024de578b?narHash=sha256-l0KFg5HjrsfsO/JpG%2Br7fRrqm12kzFHyUHqHCVpMMbI%3D' (2024-11-13)
+  → 'git+https://github.com/numtide/flake-utils?ref=refs/heads/main&rev=11707dc2f618dd54ca8739b309ec4fc024de578b&shallow=1' (2024-11-13)
+• Updated input 'flake-utils/systems':
+    'github:nix-systems/default/da67096a3b9bf56a91d16901293e51ba5b49a27e?narHash=sha256-Vy1rq5AaRuLzOxct8nz4T6wlgyUR7zLU309k9mBC768%3D' (2023-04-09)
+  → 'git+https://github.com/nix-systems/default?ref=refs/heads/main&rev=da67096a3b9bf56a91d16901293e51ba5b49a27e&shallow=1' (2023-04-09)
+• Updated input 'nixpkgs':
+    'github:NixOS/nixpkgs/fdc7b8f7b30fdbedec91b71ed82f36e1637483ed?narHash=sha256-a%2B%2BtZ1RQsDb1I0NHrFwdGuRlR5TORvCEUksM459wKUA%3D' (2026-03-23)
+  → 'git+https://github.com/NixOS/nixpkgs?ref=refs/heads/master&rev=fdc7b8f7b30fdbedec91b71ed82f36e1637483ed&shallow=1' (2026-03-23)
+CodeTracer Extension Dev Shell: Node v22.22.1
+npm run compile:ts
+
+> ct-vscode@0.0.1 compile:ts
+> tsc -p ./
+
+test -f out/extension.js
+--- end
+exit: 0  duration: 8s  end: 2026-12-11T19:02:26Z  [compile-ts]
+
+=== STEP: compile-wdio
+command: /opt/gate/nixdev.sh --command just compile-wdio
+as: gate (uid 30033) via: runuser -u gate -- env -i … timeout --kill-after=30 600 bash -lc 'source ~/gate-env.sh && cd /home/gate/codetracer-vscode-extension && <command>'
+HEAD: 980a6213882c92564912923e69cd2d2cbf422546  tree: a2310671959f9545e6ea3c1a7e2d2f43b57b8bb9
+start: 2026-12-11T19:02:26Z
+--- output
+warning: not writing modified lock file of flake 'git+file:///home/gate/codetracer-vscode-extension':
+• Updated input 'flake-utils':
+    'github:numtide/flake-utils/11707dc2f618dd54ca8739b309ec4fc024de578b?narHash=sha256-l0KFg5HjrsfsO/JpG%2Br7fRrqm12kzFHyUHqHCVpMMbI%3D' (2024-11-13)
+  → 'git+https://github.com/numtide/flake-utils?ref=refs/heads/main&rev=11707dc2f618dd54ca8739b309ec4fc024de578b&shallow=1' (2024-11-13)
+• Updated input 'flake-utils/systems':
+    'github:nix-systems/default/da67096a3b9bf56a91d16901293e51ba5b49a27e?narHash=sha256-Vy1rq5AaRuLzOxct8nz4T6wlgyUR7zLU309k9mBC768%3D' (2023-04-09)
+  → 'git+https://github.com/nix-systems/default?ref=refs/heads/main&rev=da67096a3b9bf56a91d16901293e51ba5b49a27e&shallow=1' (2023-04-09)
+• Updated input 'nixpkgs':
+    'github:NixOS/nixpkgs/fdc7b8f7b30fdbedec91b71ed82f36e1637483ed?narHash=sha256-a%2B%2BtZ1RQsDb1I0NHrFwdGuRlR5TORvCEUksM459wKUA%3D' (2026-03-23)
+  → 'git+https://github.com/NixOS/nixpkgs?ref=refs/heads/master&rev=fdc7b8f7b30fdbedec91b71ed82f36e1637483ed&shallow=1' (2026-03-23)
+CodeTracer Extension Dev Shell: Node v22.22.1
+npm run compile:wdio
+
+> ct-vscode@0.0.1 compile:wdio
+> tsc -p ./tsconfig.wdio.json --noEmit
+
+--- end
+exit: 0  duration: 7s  end: 2026-12-11T19:02:33Z  [compile-wdio]
+
+=== STEP: test-wdio-helpers
+command: /opt/gate/nixdev.sh --command just test-wdio-helpers
+as: gate (uid 30033) via: runuser -u gate -- env -i … timeout --kill-after=30 900 bash -lc 'source ~/gate-env.sh && cd /home/gate/codetracer-vscode-extension && <command>'
+HEAD: 980a6213882c92564912923e69cd2d2cbf422546  tree: a2310671959f9545e6ea3c1a7e2d2f43b57b8bb9
+start: 2026-12-11T19:02:33Z
+--- output
+warning: not writing modified lock file of flake 'git+file:///home/gate/codetracer-vscode-extension':
+• Updated input 'flake-utils':
+    'github:numtide/flake-utils/11707dc2f618dd54ca8739b309ec4fc024de578b?narHash=sha256-l0KFg5HjrsfsO/JpG%2Br7fRrqm12kzFHyUHqHCVpMMbI%3D' (2024-11-13)
+  → 'git+https://github.com/numtide/flake-utils?ref=refs/heads/main&rev=11707dc2f618dd54ca8739b309ec4fc024de578b&shallow=1' (2024-11-13)
+• Updated input 'flake-utils/systems':
+    'github:nix-systems/default/da67096a3b9bf56a91d16901293e51ba5b49a27e?narHash=sha256-Vy1rq5AaRuLzOxct8nz4T6wlgyUR7zLU309k9mBC768%3D' (2023-04-09)
+  → 'git+https://github.com/nix-systems/default?ref=refs/heads/main&rev=da67096a3b9bf56a91d16901293e51ba5b49a27e&shallow=1' (2023-04-09)
+• Updated input 'nixpkgs':
+    'github:NixOS/nixpkgs/fdc7b8f7b30fdbedec91b71ed82f36e1637483ed?narHash=sha256-a%2B%2BtZ1RQsDb1I0NHrFwdGuRlR5TORvCEUksM459wKUA%3D' (2026-03-23)
+  → 'git+https://github.com/NixOS/nixpkgs?ref=refs/heads/master&rev=fdc7b8f7b30fdbedec91b71ed82f36e1637483ed&shallow=1' (2026-03-23)
+CodeTracer Extension Dev Shell: Node v22.22.1
+node --import tsx --test test/wdio/helpers/*.test.ts
+TAP version 13
+# Subtest: the title that lost a run its diagnostics gets a portable name
+ok 1 - the title that lost a run its diagnostics gets a portable name
+  ---
+  duration_ms: 1.493601
+  type: 'test'
+  ...
+# Subtest: each forbidden character, a slash and a backslash are replaced
+ok 2 - each forbidden character, a slash and a backslash are replaced
+  ---
+  duration_ms: 1.205038
+  type: 'test'
+  ...
+# Subtest: a title with every forbidden character at once
+ok 3 - a title with every forbidden character at once
+  ---
+  duration_ms: 0.266833
+  type: 'test'
+  ...
+# Subtest: a name that is already safe is returned unchanged
+ok 4 - a name that is already safe is returned unchanged
+  ---
+  duration_ms: 0.270655
+  type: 'test'
+  ...
+# Subtest: names stay unique when sanitising or truncating makes them collide
+ok 5 - names stay unique when sanitising or truncating makes them collide
+  ---
+  duration_ms: 0.236548
+  type: 'test'
+  ...
+# Subtest: the length limit holds and keeps the extension
+ok 6 - the length limit holds and keeps the extension
+  ---
+  duration_ms: 0.160297
+  type: 'test'
+  ...
+# Subtest: dot entries, hidden names and empty labels never come back
+ok 7 - dot entries, hidden names and empty labels never come back
+  ---
+  duration_ms: 0.352338
+  type: 'test'
+  ...
+# Subtest: an unusable maxLength is refused
+ok 8 - an unusable maxLength is refused
+  ---
+  duration_ms: 0.447714
+  type: 'test'
+  ...
+# Subtest: the names can be created as files directly in the directory
+ok 9 - the names can be created as files directly in the directory
+  ---
+  duration_ms: 2.365842
+  type: 'test'
+  ...
+# Subtest: listEvents lists the rows of the events array, in response order
+ok 10 - listEvents lists the rows of the events array, in response order
+  ---
+  duration_ms: 2.366336
+  type: 'test'
+  ...
+# Subtest: the empty log lists no rows, although its JSON is far longer than "{}"
+ok 11 - the empty log lists no rows, although its JSON is far longer than "{}"
+  ---
+  duration_ms: 0.458606
+  type: 'test'
+  ...
+# Subtest: listEvents skips entries that are not objects
+ok 12 - listEvents skips entries that are not objects
+  ---
+  duration_ms: 0.189722
+  type: 'test'
+  ...
+# Subtest: malformed responses list no rows rather than throwing
+ok 13 - malformed responses list no rows rather than throwing
+  ---
+  duration_ms: 0.379488
+  type: 'test'
+  ...
+# Subtest: eventLogMismatch accepts a response that lists an event
+ok 14 - eventLogMismatch accepts a response that lists an event
+  ---
+  duration_ms: 0.391193
+  type: 'test'
+  ...
+# Subtest: eventLogMismatch reports an empty log with the total the response gives
+ok 15 - eventLogMismatch reports an empty log with the total the response gives
+  ---
+  duration_ms: 0.27868
+  type: 'test'
+  ...
+# Subtest: eventLogMismatch counts rows, not the total the response claims
+ok 16 - eventLogMismatch counts rows, not the total the response claims
+  ---
+  duration_ms: 0.211346
+  type: 'test'
+  ...
+# Subtest: eventLogMismatch does not count entries that are not objects
+ok 17 - eventLogMismatch does not count entries that are not objects
+  ---
+  duration_ms: 0.210211
+  type: 'test'
+  ...
+# Subtest: eventLogMismatch reports a request that failed, with its error
+ok 18 - eventLogMismatch reports a request that failed, with its error
+  ---
+  duration_ms: 0.386412
+  type: 'test'
+  ...
+# Subtest: eventLogMismatch reports a request that succeeded without a body
+ok 19 - eventLogMismatch reports a request that succeeded without a body
+  ---
+  duration_ms: 0.651254
+  type: 'test'
+  ...
+# Subtest: eventLogMismatch reports a body without an events list, naming what it is
+ok 20 - eventLogMismatch reports a body without an events list, naming what it is
+  ---
+  duration_ms: 0.357714
+  type: 'test'
+  ...
+# Subtest: eventLogMismatch quotes no more than an excerpt of a long value
+ok 21 - eventLogMismatch quotes no more than an excerpt of a long value
+  ---
+  duration_ms: 0.427769
+  type: 'test'
+  ...
+# Subtest: eventLogMismatch never throws on a value JSON cannot represent
+ok 22 - eventLogMismatch never throws on a value JSON cannot represent
+  ---
+  duration_ms: 0.398412
+  type: 'test'
+  ...
+# Subtest: loadFlow refuses to build arguments before any move was observed
+ok 23 - loadFlow refuses to build arguments before any move was observed
+  ---
+  duration_ms: 1.448792
+  type: 'test'
+  ...
+# Subtest: loadFlow refuses a move that carries no step
+ok 24 - loadFlow refuses a move that carries no step
+  ---
+  duration_ms: 0.318512
+  type: 'test'
+  ...
+# Subtest: the arguments carry the stop, as the extension's FlowVM sends them
+ok 25 - the arguments carry the stop, as the extension's FlowVM sends them
+  ---
+  duration_ms: 0.763466
+  type: 'test'
+  ...
+# Subtest: a stop at step 0 is a stop: its step is sent, not refused
+ok 26 - a stop at step 0 is a stop: its step is sent, not refused
+  ---
+  duration_ms: 0.13222
+  type: 'test'
+  ...
+# Subtest: the flow of the stop's call belongs to the stop
+ok 27 - the flow of the stop's call belongs to the stop
+  ---
+  duration_ms: 0.335143
+  type: 'test'
+  ...
+# Subtest: the step-0 flow does not belong to a stop in compute(), though it is non-empty
+ok 28 - the step-0 flow does not belong to a stop in compute(), though it is non-empty
+  ---
+  duration_ms: 0.286312
+  type: 'test'
+  ...
+# Subtest: another activation of the same function is told apart by its call key
+ok 29 - another activation of the same function is told apart by its call key
+  ---
+  duration_ms: 0.325143
+  type: 'test'
+  ...
+# Subtest: a move the session has since left is not the stop, even when its flow is consistent with it
+ok 30 - a move the session has since left is not the stop, even when its flow is consistent with it
+  ---
+  duration_ms: 0.239132
+  type: 'test'
+  ...
+# Subtest: a call that begins after the stop is not the stop's
+ok 31 - a call that begins after the stop is not the stop's
+  ---
+  duration_ms: 0.396168
+  type: 'test'
+  ...
+# Subtest: an error update, a missing flow and a stop without a frame are mismatches
+ok 32 - an error update, a missing flow and a stop without a frame are mismatches
+  ---
+  duration_ms: 0.588502
+  type: 'test'
+  ...
+# Subtest: the view update's location is used when the envelope has none
+ok 33 - the view update's location is used when the envelope has none
+  ---
+  duration_ms: 0.185945
+  type: 'test'
+  ...
+# [diag] Wrote locals.json (18 bytes)
+# [diag] Wrote locals.json (607 bytes)
+# [diag] Wrote locals.json (799 bytes)
+# Locals request failed: no active debug session
+# [diag] Wrote locals-with-value.json (18 bytes)
+# [diag] Wrote locals-with-value.json (607 bytes)
+# [diag] Wrote locals-with-value.json (599 bytes)
+# [diag] Wrote locals-with-value.json (599 bytes)
+# [diag] Wrote locals-with-value.json (799 bytes)
+# [diag] Wrote locals-with-value.json (799 bytes)
+# Locals request failed: timeout
+# Subtest: assertLocalsContainVariable fails for "a" on an empty locals response
+ok 34 - assertLocalsContainVariable fails for "a" on an empty locals response
+  ---
+  duration_ms: 10.856974
+  type: 'test'
+  ...
+# Subtest: assertLocalsContainVariable fails for "a" when only longer names contain it
+ok 35 - assertLocalsContainVariable fails for "a" when only longer names contain it
+  ---
+  duration_ms: 4.555889
+  type: 'test'
+  ...
+# Subtest: assertLocalsContainVariable passes when a local is named exactly "a"
+ok 36 - assertLocalsContainVariable passes when a local is named exactly "a"
+  ---
+  duration_ms: 2.790138
+  type: 'test'
+  ...
+# Subtest: assertLocalsContainVariable fails when the request failed
+ok 37 - assertLocalsContainVariable fails when the request failed
+  ---
+  duration_ms: 4.03056
+  type: 'test'
+  ...
+# Subtest: assertLocalsContainVariableWithValue fails for "a" = "10" on an empty locals response
+ok 38 - assertLocalsContainVariableWithValue fails for "a" = "10" on an empty locals response
+  ---
+  duration_ms: 2.865453
+  type: 'test'
+  ...
+# Subtest: assertLocalsContainVariableWithValue fails when "10" is the value of another local
+ok 39 - assertLocalsContainVariableWithValue fails when "10" is the value of another local
+  ---
+  duration_ms: 1.862144
+  type: 'test'
+  ...
+# Subtest: assertLocalsContainVariableWithValue fails when the value only occurs elsewhere in the payload
+ok 40 - assertLocalsContainVariableWithValue fails when the value only occurs elsewhere in the payload
+  ---
+  duration_ms: 3.009657
+  type: 'test'
+  ...
+# Subtest: assertLocalsContainVariableWithValue compares the whole displayed value, not a part of it
+ok 41 - assertLocalsContainVariableWithValue compares the whole displayed value, not a part of it
+  ---
+  duration_ms: 1.522092
+  type: 'test'
+  ...
+# Subtest: assertLocalsContainVariableWithValue passes when "a" displays exactly "10"
+ok 42 - assertLocalsContainVariableWithValue passes when "a" displays exactly "10"
+  ---
+  duration_ms: 1.408346
+  type: 'test'
+  ...
+# Subtest: assertLocalsContainVariableWithValue fails when the request failed
+ok 43 - assertLocalsContainVariableWithValue fails when the request failed
+  ---
+  duration_ms: 0.698549
+  type: 'test'
+  ...
+# Subtest: assertEventsPopulated fails on an empty event log
+ok 44 - assertEventsPopulated fails on an empty event log
+  ---
+  duration_ms: 1.979895
+  type: 'test'
+  ...
+# Subtest: assertEventsPopulated fails on the replay server's whole answer for a log with no events
+ok 45 - assertEventsPopulated fails on the replay server's whole answer for a log with no events
+  ---
+  duration_ms: 0.434172
+  type: 'test'
+  ...
+# Subtest: assertEventsPopulated passes when the response lists events
+ok 46 - assertEventsPopulated passes when the response lists events
+  ---
+  duration_ms: 0.251734
+  type: 'test'
+  ...
+# Subtest: assertEventsPopulated fails when the request succeeded without a response body
+ok 47 - assertEventsPopulated fails when the request succeeded without a response body
+  ---
+  duration_ms: 0.415933
+  type: 'test'
+  ...
+# Subtest: assertEventsPopulated fails when the response has no events list
+ok 48 - assertEventsPopulated fails when the response has no events list
+  ---
+  duration_ms: 0.334804
+  type: 'test'
+  ...
+# Subtest: assertEventsPopulated fails when the request failed, naming its error
+ok 49 - assertEventsPopulated fails when the request failed, naming its error
+  ---
+  duration_ms: 0.488925
+  type: 'test'
+  ...
+# [diag] Wrote python-flow.json (1677 bytes)
+# [flow] at stop: {"flowFunction":"solve_sudoku","flowKey":"5","flowRRTicks":100,"flowLines":9,"stop":{"file":"/programs/sudoku/main.py","line":30,"column":5,"frame":"solve_sudoku"},"stopKey":"5","stopRRTicks":120,"moveLine":30,"mismatches":[]}
+# [diag] Wrote python-flow.json (1340 bytes)
+# [flow] at stop: {"flowFunction":"<toplevel>","flowKey":"0","flowRRTicks":0,"flowLines":3,"stop":{"file":"/programs/sudoku/main.py","line":30,"column":5,"frame":"solve_sudoku"},"stopKey":"5","stopRRTicks":120,"moveLine":30,"mismatches":["the flow is of '<toplevel>', but the session is stopped in 'solve_sudoku'","the flow is of call 0, but the session is stopped in call 5","the stop's line 30 is not among the flow's step lines [1, 2, 3]"]}
+# [diag] Wrote python-flow.json (36 bytes)
+# Subtest: every generated smoke suite loads flow after its step test
+ok 50 - every generated smoke suite loads flow after its step test
+  ---
+  duration_ms: 242.198205
+  type: 'test'
+  ...
+# Subtest: the flow test requests the flow of the current stop, and passes when it is the stop's
+ok 51 - the flow test requests the flow of the current stop, and passes when it is the stop's
+  ---
+  duration_ms: 11.063461
+  type: 'test'
+  ...
+# Subtest: the flow test fails on a non-empty flow of another call
+ok 52 - the flow test fails on a non-empty flow of another call
+  ---
+  duration_ms: 15.537881
+  type: 'test'
+  ...
+# Subtest: the flow test fails when the adapter fails ct/load-flow
+ok 53 - the flow test fails when the adapter fails ct/load-flow
+  ---
+  duration_ms: 2.488465
+  type: 'test'
+  ...
+# Subtest: the flow test fails, sending nothing, when the adapter has reported no stop
+ok 54 - the flow test fails, sending nothing, when the adapter has reported no stop
+  ---
+  duration_ms: 0.569435
+  type: 'test'
+  ...
+# Subtest: a language documented to record no flow gets a pending flow test that says why
+ok 55 - a language documented to record no flow gets a pending flow test that says why
+  ---
+  duration_ms: 0.581471
+  type: 'test'
+  ...
+# Subtest: an opt-out that gives no reason does not skip the flow check
+ok 56 - an opt-out that gives no reason does not skip the flow check
+  ---
+  duration_ms: 0.463057
+  type: 'test'
+  ...
+# Subtest: the empty response lists nothing and does not match "a", although its JSON contains an "a"
+ok 57 - the empty response lists nothing and does not match "a", although its JSON contains an "a"
+  ---
+  duration_ms: 1.700023
+  type: 'test'
+  ...
+# Subtest: names that merely contain the letter do not match "a"
+ok 58 - names that merely contain the letter do not match "a"
+  ---
+  duration_ms: 0.3854
+  type: 'test'
+  ...
+# Subtest: an exact "a" matches, with its displayed value
+ok 59 - an exact "a" matches, with its displayed value
+  ---
+  duration_ms: 0.385753
+  type: 'test'
+  ...
+# Subtest: listLocals keeps response order and display values
+ok 60 - listLocals keeps response order and display values
+  ---
+  duration_ms: 0.223361
+  type: 'test'
+  ...
+# Subtest: a local named by `name` instead of `expression` is still matched exactly
+ok 61 - a local named by `name` instead of `expression` is still matched exactly
+  ---
+  duration_ms: 0.167967
+  type: 'test'
+  ...
+# Subtest: malformed responses and entries list nothing rather than throwing
+ok 62 - malformed responses and entries list nothing rather than throwing
+  ---
+  duration_ms: 0.203904
+  type: 'test'
+  ...
+# Subtest: displayValue prefers the integer, then the raw word, then text, float and char
+ok 63 - displayValue prefers the integer, then the raw word, then text, float and char
+  ---
+  duration_ms: 0.202491
+  type: 'test'
+  ...
+# Subtest: localMismatch reports the empty response, although its JSON contains an "a"
+ok 64 - localMismatch reports the empty response, although its JSON contains an "a"
+  ---
+  duration_ms: 0.171592
+  type: 'test'
+  ...
+# Subtest: localMismatch reports a name only contained in longer names, listing what was there
+ok 65 - localMismatch reports a name only contained in longer names, listing what was there
+  ---
+  duration_ms: 0.293888
+  type: 'test'
+  ...
+# Subtest: localMismatch accepts an exactly named local, with or without an expected value
+ok 66 - localMismatch accepts an exactly named local, with or without an expected value
+  ---
+  duration_ms: 0.454797
+  type: 'test'
+  ...
+# Subtest: localMismatch compares the named local's whole displayed value
+ok 67 - localMismatch compares the named local's whole displayed value
+  ---
+  duration_ms: 0.277476
+  type: 'test'
+  ...
+# Subtest: localMismatch shows an empty displayed value
+ok 68 - localMismatch shows an empty displayed value
+  ---
+  duration_ms: 0.108657
+  type: 'test'
+  ...
+# Subtest: localMismatch treats a malformed or missing response as listing nothing
+ok 69 - localMismatch treats a malformed or missing response as listing nothing
+  ---
+  duration_ms: 0.162023
+  type: 'test'
+  ...
+# 2026-12-11T19:02:40.779Z INFO wdio-vscode-service: Setting up VSCode directory at /tmp/nix-shell.wGDSRV/ct-run-vscode-storage-gTVLfv/settings/User
+# 2026-12-11T19:02:40.783Z INFO wdio-vscode-service: Start VSCode: /home/gate/codetracer-vscode-extension/node_modules/wdio-vscode-service/dist/chromium/index.js --no-sandbox --disable-updates --skip-welcome --skip-release-notes --disable-workspace-trust --disable-extensions=false --extension-development-path=/home/gate/codetracer-vscode-extension --extension-tests-path=/home/gate/codetracer-vscode-extension/node_modules/wdio-vscode-service/dist/proxy/cjs/entry.js --user-data-dir=/tmp/nix-shell.wGDSRV/ct-run-vscode-storage-gTVLfv/settings --extensions-dir=/tmp/nix-shell.wGDSRV/ct-run-vscode-storage-gTVLfv/extensions --vscode-binary-path=/tmp/nix-shell.wGDSRV/ct-run-vscode-standin-D7OI85/code --folder-uri=file:/tmp/nix-shell.wGDSRV/ct-run-vscode-storage-gTVLfv/workspace --disable-telemetry --enable-proposed-api=metacraft-labs.ct-vscode --no-zygote --disable-dev-shm-usage --disable-gpu --disable-gpu-compositing
+# Subtest: a VS Code that writes 4 MiB to stdout and to stderr runs to its own end, with its output intact
+ok 70 - a VS Code that writes 4 MiB to stdout and to stderr runs to its own end, with its output intact
+  ---
+  duration_ms: 1669.75074
+  type: 'test'
+  ...
+# 2026-12-11T19:02:41.221Z INFO wdio-vscode-service: Setting up VSCode directory at /tmp/nix-shell.wGDSRV/ct-run-vscode-storage-5bF8AG/settings/User
+# 2026-12-11T19:02:41.222Z INFO wdio-vscode-service: Start VSCode: /home/gate/codetracer-vscode-extension/node_modules/wdio-vscode-service/dist/chromium/index.js --no-sandbox --disable-updates --skip-welcome --skip-release-notes --disable-workspace-trust --disable-extensions=false --extension-development-path=/home/gate/codetracer-vscode-extension --extension-tests-path=/home/gate/codetracer-vscode-extension/node_modules/wdio-vscode-service/dist/proxy/cjs/entry.js --user-data-dir=/tmp/nix-shell.wGDSRV/ct-run-vscode-storage-5bF8AG/settings --extensions-dir=/tmp/nix-shell.wGDSRV/ct-run-vscode-storage-5bF8AG/extensions --vscode-binary-path=/tmp/nix-shell.wGDSRV/ct-run-vscode-standin-i1fg1X/code --folder-uri=file:/tmp/nix-shell.wGDSRV/ct-run-vscode-storage-5bF8AG/workspace --disable-telemetry --enable-proposed-api=metacraft-labs.ct-vscode --no-zygote --disable-dev-shm-usage --disable-gpu --disable-gpu-compositing
+# Subtest: the launcher passes VS Code the arguments wdio-vscode-service's own launcher passes
+ok 71 - the launcher passes VS Code the arguments wdio-vscode-service's own launcher passes
+  ---
+  duration_ms: 198.903255
+  type: 'test'
+  ...
+# 2026-12-11T19:02:41.419Z INFO wdio-vscode-service: Setting up VSCode directory at /tmp/nix-shell.wGDSRV/ct-run-vscode-storage-QpxlzF/settings/User
+# 2026-12-11T19:02:41.421Z INFO wdio-vscode-service: Start VSCode: /home/gate/codetracer-vscode-extension/node_modules/wdio-vscode-service/dist/chromium/index.js --no-sandbox --disable-updates --skip-welcome --skip-release-notes --disable-workspace-trust --disable-extensions=false --extension-development-path=/home/gate/codetracer-vscode-extension --extension-tests-path=/home/gate/codetracer-vscode-extension/node_modules/wdio-vscode-service/dist/proxy/cjs/entry.js --user-data-dir=/tmp/nix-shell.wGDSRV/ct-run-vscode-storage-QpxlzF/settings --extensions-dir=/tmp/nix-shell.wGDSRV/ct-run-vscode-storage-QpxlzF/extensions --vscode-binary-path=/tmp/nix-shell.wGDSRV/ct-run-vscode-standin-QtZxKg/code --folder-uri=file:/tmp/nix-shell.wGDSRV/ct-run-vscode-storage-QpxlzF/workspace --disable-telemetry --enable-proposed-api=metacraft-labs.ct-vscode --no-zygote --disable-dev-shm-usage --disable-gpu --disable-gpu-compositing
+# Subtest: VS Code's exit code becomes the launcher's
+ok 72 - VS Code's exit code becomes the launcher's
+  ---
+  duration_ms: 110.928362
+  type: 'test'
+  ...
+# 2026-12-11T19:02:41.530Z INFO wdio-vscode-service: Setting up VSCode directory at /tmp/nix-shell.wGDSRV/ct-run-vscode-storage-9XuNDg/settings/User
+# 2026-12-11T19:02:41.531Z INFO wdio-vscode-service: Start VSCode: /home/gate/codetracer-vscode-extension/node_modules/wdio-vscode-service/dist/chromium/index.js --no-sandbox --disable-updates --skip-welcome --skip-release-notes --disable-workspace-trust --disable-extensions=false --extension-development-path=/home/gate/codetracer-vscode-extension --extension-tests-path=/home/gate/codetracer-vscode-extension/node_modules/wdio-vscode-service/dist/proxy/cjs/entry.js --user-data-dir=/tmp/nix-shell.wGDSRV/ct-run-vscode-storage-9XuNDg/settings --extensions-dir=/tmp/nix-shell.wGDSRV/ct-run-vscode-storage-9XuNDg/extensions --vscode-binary-path=/tmp/nix-shell.wGDSRV/ct-run-vscode-standin-0tmvfv/code --folder-uri=file:/tmp/nix-shell.wGDSRV/ct-run-vscode-storage-9XuNDg/workspace --disable-telemetry --enable-proposed-api=metacraft-labs.ct-vscode --no-zygote --disable-dev-shm-usage --disable-gpu --disable-gpu-compositing
+# Subtest: a signal that ends VS Code ends the launcher
+ok 73 - a signal that ends VS Code ends the launcher
+  ---
+  duration_ms: 101.870826
+  type: 'test'
+  ...
+# 2026-12-11T19:02:41.631Z INFO wdio-vscode-service: Setting up VSCode directory at /tmp/nix-shell.wGDSRV/ct-run-vscode-storage-2ifkDT/settings/User
+# 2026-12-11T19:02:41.635Z INFO wdio-vscode-service: Start VSCode: /home/gate/codetracer-vscode-extension/node_modules/wdio-vscode-service/dist/chromium/index.js --no-sandbox --disable-updates --skip-welcome --skip-release-notes --disable-workspace-trust --disable-extensions=false --extension-development-path=/home/gate/codetracer-vscode-extension --extension-tests-path=/home/gate/codetracer-vscode-extension/node_modules/wdio-vscode-service/dist/proxy/cjs/entry.js --user-data-dir=/tmp/nix-shell.wGDSRV/ct-run-vscode-storage-2ifkDT/settings --extensions-dir=/tmp/nix-shell.wGDSRV/ct-run-vscode-storage-2ifkDT/extensions --vscode-binary-path=/tmp/nix-shell.wGDSRV/ct-run-vscode-standin-NKD1pR/code --folder-uri=file:/tmp/nix-shell.wGDSRV/ct-run-vscode-storage-2ifkDT/workspace --disable-telemetry --enable-proposed-api=metacraft-labs.ct-vscode --no-zygote --disable-dev-shm-usage --disable-gpu --disable-gpu-compositing
+# Subtest: SIGTERM to the launcher ends VS Code, and then the launcher
+ok 74 - SIGTERM to the launcher ends VS Code, and then the launcher
+  ---
+  duration_ms: 119.480523
+  type: 'test'
+  ...
+# Subtest: the launcher refuses to start without --vscode-binary-path, naming it
+ok 75 - the launcher refuses to start without --vscode-binary-path, naming it
+  ---
+  duration_ms: 52.860926
+  type: 'test'
+  ...
+# Subtest: the launcher reports a VS Code it cannot start
+ok 76 - the launcher reports a VS Code it cannot start
+  ---
+  duration_ms: 57.060109
+  type: 'test'
+  ...
+# 2026-12-11T19:02:41.860Z INFO wdio-vscode-service: Setting up VSCode directory at /tmp/nix-shell.wGDSRV/ct-run-vscode-storage-HCPss4/settings/User
+# 2026-12-11T19:02:41.862Z INFO wdio-vscode-service: Start VSCode: /home/gate/codetracer-vscode-extension/node_modules/wdio-vscode-service/dist/chromium/index.js --no-sandbox --disable-updates --skip-welcome --skip-release-notes --disable-workspace-trust --disable-extensions=false --extension-development-path=/home/gate/codetracer-vscode-extension --extension-tests-path=/home/gate/codetracer-vscode-extension/node_modules/wdio-vscode-service/dist/proxy/cjs/entry.js --user-data-dir=/tmp/nix-shell.wGDSRV/ct-run-vscode-storage-HCPss4/settings --extensions-dir=/tmp/nix-shell.wGDSRV/ct-run-vscode-storage-HCPss4/extensions --vscode-binary-path=/nonexistent/code --folder-uri=file:/tmp/nix-shell.wGDSRV/ct-run-vscode-storage-HCPss4/workspace --disable-telemetry --enable-proposed-api=metacraft-labs.ct-vscode --no-zygote --disable-dev-shm-usage --disable-gpu --disable-gpu-compositing
+# Subtest: useRepoVSCodeLauncher changes only the binary
+ok 77 - useRepoVSCodeLauncher changes only the binary
+  ---
+  duration_ms: 3.670048
+  type: 'test'
+  ...
+# 2026-12-11T19:02:41.864Z INFO wdio-vscode-service: Setting up VSCode directory at /tmp/nix-shell.wGDSRV/ct-run-vscode-storage-uAhkNF/settings/User
+# 2026-12-11T19:02:41.866Z INFO wdio-vscode-service: Start VSCode: /home/gate/codetracer-vscode-extension/node_modules/wdio-vscode-service/dist/chromium/index.js --no-sandbox --disable-updates --skip-welcome --skip-release-notes --disable-workspace-trust --disable-extensions=false --extension-development-path=/home/gate/codetracer-vscode-extension --extension-tests-path=/home/gate/codetracer-vscode-extension/node_modules/wdio-vscode-service/dist/proxy/cjs/entry.js --user-data-dir=/tmp/nix-shell.wGDSRV/ct-run-vscode-storage-uAhkNF/settings --extensions-dir=/tmp/nix-shell.wGDSRV/ct-run-vscode-storage-uAhkNF/extensions --vscode-binary-path=/nonexistent/code --folder-uri=file:/tmp/nix-shell.wGDSRV/ct-run-vscode-storage-uAhkNF/workspace --disable-telemetry --enable-proposed-api=metacraft-labs.ct-vscode --no-zygote --disable-dev-shm-usage --disable-gpu --disable-gpu-compositing
+# Subtest: useRepoVSCodeLauncher refuses a binary that is not wdio-vscode-service's launcher
+ok 78 - useRepoVSCodeLauncher refuses a binary that is not wdio-vscode-service's launcher
+  ---
+  duration_ms: 3.812114
+  type: 'test'
+  ...
+# Subtest: useRepoVSCodeLauncher refuses capabilities the service has not prepared
+ok 79 - useRepoVSCodeLauncher refuses capabilities the service has not prepared
+  ---
+  duration_ms: 0.498165
+  type: 'test'
+  ...
+# 2026-12-11T19:02:41.890Z INFO wdio-vscode-service: Setting up VSCode directory at /tmp/nix-shell.wGDSRV/ct-run-vscode-storage-JAvTXs/settings/User
+# 2026-12-11T19:02:41.891Z INFO wdio-vscode-service: Start VSCode: /home/gate/codetracer-vscode-extension/node_modules/wdio-vscode-service/dist/chromium/index.js --no-sandbox --disable-updates --skip-welcome --skip-release-notes --disable-workspace-trust --disable-extensions --extension-development-path=/home/gate/codetracer-vscode-extension --extension-tests-path=/home/gate/codetracer-vscode-extension/node_modules/wdio-vscode-service/dist/proxy/cjs/entry.js --user-data-dir=/tmp/nix-shell.wGDSRV/ct-run-vscode-storage-JAvTXs/settings --extensions-dir=/tmp/nix-shell.wGDSRV/ct-run-vscode-storage-JAvTXs/extensions --vscode-binary-path=/nonexistent/code
+# Subtest: the WDIO service wrapper points a VS Code capability at the launcher, and keeps the service's launcher service
+ok 80 - the WDIO service wrapper points a VS Code capability at the launcher, and keeps the service's launcher service
+  ---
+  duration_ms: 24.813458
+  type: 'test'
+  ...
+1..80
+# tests 80
+# suites 0
+# pass 80
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 4000.670859
+--- end
+exit: 0  duration: 8s  end: 2026-12-11T19:02:41Z  [test-wdio-helpers]
+
+=== STEP: test-record-test-traces
+command: /opt/gate/nixdev.sh --command just test-record-test-traces
+as: gate (uid 30033) via: runuser -u gate -- env -i … timeout --kill-after=30 900 bash -lc 'source ~/gate-env.sh && cd /home/gate/codetracer-vscode-extension && <command>'
+HEAD: 980a6213882c92564912923e69cd2d2cbf422546  tree: a2310671959f9545e6ea3c1a7e2d2f43b57b8bb9
+start: 2026-12-11T19:02:42Z
+--- output
+warning: not writing modified lock file of flake 'git+file:///home/gate/codetracer-vscode-extension':
+• Updated input 'flake-utils':
+    'github:numtide/flake-utils/11707dc2f618dd54ca8739b309ec4fc024de578b?narHash=sha256-l0KFg5HjrsfsO/JpG%2Br7fRrqm12kzFHyUHqHCVpMMbI%3D' (2024-11-13)
+  → 'git+https://github.com/numtide/flake-utils?ref=refs/heads/main&rev=11707dc2f618dd54ca8739b309ec4fc024de578b&shallow=1' (2024-11-13)
+• Updated input 'flake-utils/systems':
+    'github:nix-systems/default/da67096a3b9bf56a91d16901293e51ba5b49a27e?narHash=sha256-Vy1rq5AaRuLzOxct8nz4T6wlgyUR7zLU309k9mBC768%3D' (2023-04-09)
+  → 'git+https://github.com/nix-systems/default?ref=refs/heads/main&rev=da67096a3b9bf56a91d16901293e51ba5b49a27e&shallow=1' (2023-04-09)
+• Updated input 'nixpkgs':
+    'github:NixOS/nixpkgs/fdc7b8f7b30fdbedec91b71ed82f36e1637483ed?narHash=sha256-a%2B%2BtZ1RQsDb1I0NHrFwdGuRlR5TORvCEUksM459wKUA%3D' (2026-03-23)
+  → 'git+https://github.com/NixOS/nixpkgs?ref=refs/heads/master&rev=fdc7b8f7b30fdbedec91b71ed82f36e1637483ed&shallow=1' (2026-03-23)
+CodeTracer Extension Dev Shell: Node v22.22.1
+bash scripts/test-record-test-traces.sh
+record-test-traces: all checks passed
+--- end
+exit: 0  duration: 6s  end: 2026-12-11T19:02:47Z  [test-record-test-traces]
+
+=== STEP: test-scenarios-sibling-pin
+command: /opt/gate/nixdev.sh --command just test-scenarios-sibling-pin
+as: gate (uid 30033) via: runuser -u gate -- env -i … timeout --kill-after=30 900 bash -lc 'source ~/gate-env.sh && cd /home/gate/codetracer-vscode-extension && <command>'
+HEAD: 980a6213882c92564912923e69cd2d2cbf422546  tree: a2310671959f9545e6ea3c1a7e2d2f43b57b8bb9
+start: 2026-12-11T19:02:47Z
+--- output
+warning: not writing modified lock file of flake 'git+file:///home/gate/codetracer-vscode-extension':
+• Updated input 'flake-utils':
+    'github:numtide/flake-utils/11707dc2f618dd54ca8739b309ec4fc024de578b?narHash=sha256-l0KFg5HjrsfsO/JpG%2Br7fRrqm12kzFHyUHqHCVpMMbI%3D' (2024-11-13)
+  → 'git+https://github.com/numtide/flake-utils?ref=refs/heads/main&rev=11707dc2f618dd54ca8739b309ec4fc024de578b&shallow=1' (2024-11-13)
+• Updated input 'flake-utils/systems':
+    'github:nix-systems/default/da67096a3b9bf56a91d16901293e51ba5b49a27e?narHash=sha256-Vy1rq5AaRuLzOxct8nz4T6wlgyUR7zLU309k9mBC768%3D' (2023-04-09)
+  → 'git+https://github.com/nix-systems/default?ref=refs/heads/main&rev=da67096a3b9bf56a91d16901293e51ba5b49a27e&shallow=1' (2023-04-09)
+• Updated input 'nixpkgs':
+    'github:NixOS/nixpkgs/fdc7b8f7b30fdbedec91b71ed82f36e1637483ed?narHash=sha256-a%2B%2BtZ1RQsDb1I0NHrFwdGuRlR5TORvCEUksM459wKUA%3D' (2026-03-23)
+  → 'git+https://github.com/NixOS/nixpkgs?ref=refs/heads/master&rev=fdc7b8f7b30fdbedec91b71ed82f36e1637483ed&shallow=1' (2026-03-23)
+CodeTracer Extension Dev Shell: Node v22.22.1
+bash scripts/scenarios-sibling-pin-test.sh
+scenarios-sibling-pin-test: ok
+--- end
+exit: 0  duration: 5s  end: 2026-12-11T19:02:52Z  [test-scenarios-sibling-pin]
+
+=== STEP: restore-ct_vscode
+command: if [ -f media/ct_vscode.js ]; then
+  cp media/ct_vscode.js out/ct_vscode.js
+  echo "Restored Nim-compiled ct_vscode.js to out/"
+else
+  echo "WARNING: media/ct_vscode.js not found — Nim backend will not be available"
+fi
+as: gate (uid 30033) via: runuser -u gate -- env -i … timeout --kill-after=30 60 bash -lc 'source ~/gate-env.sh && cd /home/gate/codetracer-vscode-extension && <command>'
+HEAD: 980a6213882c92564912923e69cd2d2cbf422546  tree: a2310671959f9545e6ea3c1a7e2d2f43b57b8bb9
+start: 2026-12-11T19:02:52Z
+--- output
+WARNING: media/ct_vscode.js not found — Nim backend will not be available
+--- end
+exit: 0  duration: 0s  end: 2026-12-11T19:02:52Z  [restore-ct_vscode]
+
+=== STEP: test-wdio-smoke
+command: /opt/gate/nixdev.sh --command just test-wdio-smoke
+as: gate (uid 30033) via: runuser -u gate -- env -i … timeout --kill-after=30 1800 bash -lc 'source ~/gate-env.sh && cd /home/gate/codetracer-vscode-extension && <command>'
+HEAD: 980a6213882c92564912923e69cd2d2cbf422546  tree: a2310671959f9545e6ea3c1a7e2d2f43b57b8bb9
+start: 2026-12-11T19:02:52Z
+--- output
+warning: not writing modified lock file of flake 'git+file:///home/gate/codetracer-vscode-extension':
+• Updated input 'flake-utils':
+    'github:numtide/flake-utils/11707dc2f618dd54ca8739b309ec4fc024de578b?narHash=sha256-l0KFg5HjrsfsO/JpG%2Br7fRrqm12kzFHyUHqHCVpMMbI%3D' (2024-11-13)
+  → 'git+https://github.com/numtide/flake-utils?ref=refs/heads/main&rev=11707dc2f618dd54ca8739b309ec4fc024de578b&shallow=1' (2024-11-13)
+• Updated input 'flake-utils/systems':
+    'github:nix-systems/default/da67096a3b9bf56a91d16901293e51ba5b49a27e?narHash=sha256-Vy1rq5AaRuLzOxct8nz4T6wlgyUR7zLU309k9mBC768%3D' (2023-04-09)
+  → 'git+https://github.com/nix-systems/default?ref=refs/heads/main&rev=da67096a3b9bf56a91d16901293e51ba5b49a27e&shallow=1' (2023-04-09)
+• Updated input 'nixpkgs':
+    'github:NixOS/nixpkgs/fdc7b8f7b30fdbedec91b71ed82f36e1637483ed?narHash=sha256-a%2B%2BtZ1RQsDb1I0NHrFwdGuRlR5TORvCEUksM459wKUA%3D' (2026-03-23)
+  → 'git+https://github.com/NixOS/nixpkgs?ref=refs/heads/master&rev=fdc7b8f7b30fdbedec91b71ed82f36e1637483ed&shallow=1' (2026-03-23)
+CodeTracer Extension Dev Shell: Node v22.22.1
+just _xvfb-run "npx wdio run wdio.conf.ts --spec test/wdio/specs/hello-vscode.e2e.ts"
+_xvfb-run: font 'sans' -> /usr/share/fonts/opentype/inter/Inter-Regular.otf
+_xvfb-run: font 'monospace' -> /usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf
+Using VS Code Insiders binary: /nix/store/wfw717jma8kaqgb50pmc5nml9d236khr-vscode-insiders-latest/bin/code-insiders
+[wdio-cache] versions.txt populated: insiders=1.151.0-insider/150
+2026-12-11T19:03:10.778Z INFO @wdio/cli:launcher: Run onPrepare hook
+Starting WebdriverIO CodeTracer Extension Tests...
+[M7] Value Origin fixtures NOT synced — set CT_REPO to a codetracer checkout containing src/db-backend/tests/fixtures/origin/ (or place a sibling codetracer/ checkout next to this repo). M7 specs that need fixtures will SKIP with this reason.
+Compiling CodeTracer extension (TypeScript only)...
+
+> ct-vscode@0.0.1 compile:ts
+> tsc -p ./
+
+WARNING: media/ct_vscode.js not found — Nim backend will not be available
+2026-12-11T19:03:14.802Z INFO wdio-vscode-service/launcher: Skipping download, bundle for VSCode v1.151.0-insider already exists
+
+Execution of 1 workers started at 2026-12-11T19:03:14.804Z
+
+2026-12-11T19:03:14.806Z INFO @wdio/cli:launcher: Run onWorkerStart hook
+Starting worker 0-0 for CodeTracer extension testing
+2026-12-11T19:03:14.806Z INFO @wdio/xvfb: XvfbManager.init() called
+2026-12-11T19:03:14.807Z INFO @wdio/xvfb: Xvfb not needed on current platform
+2026-12-11T19:03:14.808Z INFO @wdio/local-runner: Start worker 0-0 with arg: run wdio.conf.ts --spec test/wdio/specs/hello-vscode.e2e.ts
+2026-12-11T19:03:14.818Z INFO @wdio/xvfb:ProcessFactory: xvfb-run found in PATH
+2026-12-11T19:03:14.819Z INFO @wdio/xvfb:ProcessFactory: ProcessFactory: shouldRun=false, isAvailable=true
+2026-12-11T19:03:14.819Z INFO @wdio/xvfb:ProcessFactory: Creating worker process with regular fork
+[0-0] 2026-12-11T19:03:16.113Z INFO @wdio/local-runner: Run worker command: run
+[0-0] Using VS Code Insiders binary: /nix/store/wfw717jma8kaqgb50pmc5nml9d236khr-vscode-insiders-latest/bin/code-insiders
+[0-0] [wdio-cache] versions.txt already populated: insiders=1.151.0-insider/150
+[0-0] CodeTracer Extension Test Session Started
+[0-0] 2026-12-11T19:03:16.952Z INFO wdio-vscode-service: Start VSCode proxy server on port 44635
+[0-0] 2026-12-11T19:03:16.952Z INFO wdio-vscode-service: Setting up VSCode directory at /tmp/wdio-vscode-ct/run-7262-1797015790198-f5ghxa2eda/settings/User
+[0-0] 2026-12-11T19:03:16.955Z INFO wdio-vscode-service: Start VSCode: /home/gate/codetracer-vscode-extension/node_modules/wdio-vscode-service/dist/chromium/index.js --no-sandbox --disable-updates --skip-welcome --skip-release-notes --disable-workspace-trust --disable-extensions --extension-development-path=/home/gate/codetracer-vscode-extension --extension-tests-path=/home/gate/codetracer-vscode-extension/node_modules/wdio-vscode-service/dist/proxy/cjs/entry.js --user-data-dir=/tmp/wdio-vscode-ct/run-7262-1797015790198-f5ghxa2eda/settings --extensions-dir=/tmp/wdio-vscode-ct/run-7262-1797015790198-f5ghxa2eda/extensions --vscode-binary-path=/nix/store/wfw717jma8kaqgb50pmc5nml9d236khr-vscode-insiders-latest/bin/code-insiders --folder-uri=file:/home/gate/codetracer-vscode-extension/test/wdio/projects/stylus-test --verbose --log-extension-host-communication --disable-telemetry --disable-extensions=false --enable-proposed-api=metacraft-labs.ct-vscode --no-zygote --disable-dev-shm-usage --disable-gpu --disable-gpu-compositing --logs-path=/home/gate/codetracer-vscode-extension/test/wdio/diagnostics/vscode-logs
+[0-0] RUNNING in chrome(150) - file:///test/wdio/specs/hello-vscode.e2e.ts
+[0-0] 2026-12-11T19:03:17.131Z INFO webdriver: Initiate new session using the WebDriver protocol
+[0-0] 2026-12-11T19:03:17.382Z INFO chromedriver: Starting ChromeDriver 138.0.7204.94 (5450257488848fa5bab09dea663ce77edfb17672-refs/branch-heads/7204_50@{#10}) on port 33761
+[0-0] 2026-12-11T19:03:17.383Z INFO chromedriver: Remote connections are allowed by an allowlist (0.0.0.0).
+[0-0] 2026-12-11T19:03:17.383Z INFO chromedriver: Please see https://chromedriver.chromium.org/security-considerations for suggestions on keeping ChromeDriver safe.
+[0-0] 2026-12-11T19:03:17.383Z INFO chromedriver: ChromeDriver was started successfully on port 33761.
+[0-0] 2026-12-11T19:03:17.383Z WARN chromedriver: [1797015797.380][SEVERE]: CreatePlatformSocket() failed: Address family not supported by protocol (97)
+[0-0] 2026-12-11T19:03:17.384Z INFO @wdio/utils: Started Chromedriver v150 with params --port=33761 --binary=/nix/store/hh8ykw53jaid008n4yqhbfwzl9pdzra3-chromedriver-138.0.7204.94/bin/chromedriver --allowed-origins=* --allowed-ips=0.0.0.0 in 23ms on port 33761
+[0-0] 2026-12-11T19:03:17.387Z INFO webdriver: [POST] http://localhost:33761/session
+[0-0] 2026-12-11T19:03:17.468Z WARN webdriver: WebDriverError: Could not parse response body: "upstream request failed" when running "http://localhost:33761/session" with method "POST"
+[0-0] 2026-12-11T19:03:17.468Z INFO webdriver: Retrying 1/3
+[0-0] 2026-12-11T19:03:17.468Z INFO webdriver: [POST] http://localhost:33761/session
+[0-0] 2026-12-11T19:03:18.025Z WARN webdriver: WebDriverError: Could not parse response body: "upstream request failed" when running "http://localhost:33761/session" with method "POST"
+[0-0] 2026-12-11T19:03:18.025Z INFO webdriver: Retrying 2/3
+[0-0] 2026-12-11T19:03:18.025Z INFO webdriver: [POST] http://localhost:33761/session
+[0-0] 2026-12-11T19:03:19.294Z WARN webdriver: WebDriverError: Could not parse response body: "upstream request failed" when running "http://localhost:33761/session" with method "POST"
+[0-0] 2026-12-11T19:03:19.294Z INFO webdriver: Retrying 3/3
+[0-0] 2026-12-11T19:03:19.294Z INFO webdriver: [POST] http://localhost:33761/session
+[0-0] 2026-12-11T19:03:19.534Z ERROR webdriver: WebDriverError: Could not parse response body: "upstream request failed" when running "http://localhost:33761/session" with method "POST"
+[0-0] 2026-12-11T19:03:19.534Z ERROR webdriver: Error: WebDriverError: Could not parse response body: "upstream request failed" when running "http://localhost:33761/session" with method "POST"
+[0-0]     at FetchRequest._libRequest (file:///home/gate/codetracer-vscode-extension/node_modules/webdriver/build/node.js:1947:13)
+[0-0]     at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+[0-0]     at async FetchRequest._request (file:///home/gate/codetracer-vscode-extension/node_modules/webdriver/build/node.js:1973:20)
+[0-0]     at async startWebDriverSession (file:///home/gate/codetracer-vscode-extension/node_modules/webdriver/build/node.js:1110:16)
+[0-0]     at async _WebDriver.newSession (file:///home/gate/codetracer-vscode-extension/node_modules/webdriver/build/node.js:1532:41)
+[0-0]     at async remote (/home/gate/codetracer-vscode-extension/node_modules/webdriverio/build/node.js:9848:20)
+[0-0]     at async Runner._startSession (file:///home/gate/codetracer-vscode-extension/node_modules/@wdio/runner/build/index.js:828:23)
+[0-0]     at async Runner._initSession (file:///home/gate/codetracer-vscode-extension/node_modules/@wdio/runner/build/index.js:802:22)
+[0-0]     at async Runner.run (file:///home/gate/codetracer-vscode-extension/node_modules/@wdio/runner/build/index.js:704:16)
+[0-0] 2026-12-11T19:03:19.535Z ERROR @wdio/runner: Error: WebDriverError: Could not parse response body: "upstream request failed" when running "http://localhost:33761/session" with method "POST"
+[0-0]     at startWebDriverSession (file:///home/gate/codetracer-vscode-extension/node_modules/webdriver/build/node.js:1114:11)
+[0-0]     at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+[0-0]     at async _WebDriver.newSession (file:///home/gate/codetracer-vscode-extension/node_modules/webdriver/build/node.js:1532:41)
+[0-0]     at async remote (/home/gate/codetracer-vscode-extension/node_modules/webdriverio/build/node.js:9848:20)
+[0-0]     at async Runner._startSession (file:///home/gate/codetracer-vscode-extension/node_modules/@wdio/runner/build/index.js:828:23)
+[0-0]     at async Runner._initSession (file:///home/gate/codetracer-vscode-extension/node_modules/@wdio/runner/build/index.js:802:22)
+[0-0]     at async Runner.run (file:///home/gate/codetracer-vscode-extension/node_modules/@wdio/runner/build/index.js:704:16)
+[0-0] FAILED in chrome(150) - file:///test/wdio/specs/hello-vscode.e2e.ts (1 retries)
+2026-12-11T19:03:19.673Z INFO @wdio/cli:launcher: Run onWorkerEnd hook
+
+ "spec" Reporter:
+------------------------------------------------------------------
+[chrome 150 (unknown) #0-0] Running: chrome (v150) on (unknown)
+[chrome 150 (unknown) #0-0]
+[chrome 150 (unknown) #0-0] ✖ Failed to create a session:
+[chrome 150 (unknown) #0-0] WebDriverError: Could not parse response body: "upstream request failed" when running "http://localhost:33761/session" with method "POST"
+[chrome 150 (unknown) #0-0]
+
+
+Spec Files:	 0 passed, 1 failed, 1 total (100% completed) in 00:00:04  
+
+2026-12-11T19:03:19.676Z INFO @wdio/local-runner: Shutting down spawned worker
+2026-12-11T19:03:19.927Z INFO @wdio/local-runner: Waiting for 0 to shut down gracefully
+2026-12-11T19:03:19.927Z INFO @wdio/local-runner: shutting down
+2026-12-11T19:03:19.927Z INFO @wdio/cli:launcher: Run onComplete hook
+WebdriverIO CodeTracer Extension Tests Completed
+Tests failed. Check the logs above for details.
+error: Recipe `_xvfb-run` failed with exit code 1
+error: Recipe `test-wdio-smoke` failed on line 254 with exit code 1
+--- end
+exit: 1  duration: 28s  end: 2026-12-11T19:03:20Z  [test-wdio-smoke]
+
+=== STEP: test-vscode
+command: /opt/gate/nixdev.sh --command just test-vscode
+as: gate (uid 30033) via: runuser -u gate -- env -i … timeout --kill-after=30 1800 bash -lc 'source ~/gate-env.sh && cd /home/gate/codetracer-vscode-extension && <command>'
+HEAD: 980a6213882c92564912923e69cd2d2cbf422546  tree: a2310671959f9545e6ea3c1a7e2d2f43b57b8bb9
+start: 2026-12-11T19:03:20Z
+--- output
+warning: not writing modified lock file of flake 'git+file:///home/gate/codetracer-vscode-extension':
+• Updated input 'flake-utils':
+    'github:numtide/flake-utils/11707dc2f618dd54ca8739b309ec4fc024de578b?narHash=sha256-l0KFg5HjrsfsO/JpG%2Br7fRrqm12kzFHyUHqHCVpMMbI%3D' (2024-11-13)
+  → 'git+https://github.com/numtide/flake-utils?ref=refs/heads/main&rev=11707dc2f618dd54ca8739b309ec4fc024de578b&shallow=1' (2024-11-13)
+• Updated input 'flake-utils/systems':
+    'github:nix-systems/default/da67096a3b9bf56a91d16901293e51ba5b49a27e?narHash=sha256-Vy1rq5AaRuLzOxct8nz4T6wlgyUR7zLU309k9mBC768%3D' (2023-04-09)
+  → 'git+https://github.com/nix-systems/default?ref=refs/heads/main&rev=da67096a3b9bf56a91d16901293e51ba5b49a27e&shallow=1' (2023-04-09)
+• Updated input 'nixpkgs':
+    'github:NixOS/nixpkgs/fdc7b8f7b30fdbedec91b71ed82f36e1637483ed?narHash=sha256-a%2B%2BtZ1RQsDb1I0NHrFwdGuRlR5TORvCEUksM459wKUA%3D' (2026-03-23)
+  → 'git+https://github.com/NixOS/nixpkgs?ref=refs/heads/master&rev=fdc7b8f7b30fdbedec91b71ed82f36e1637483ed&shallow=1' (2026-03-23)
+CodeTracer Extension Dev Shell: Node v22.22.1
+just _xvfb-run "bash scripts/run-vscode-test.sh"
+_xvfb-run: font 'sans' -> /usr/share/fonts/opentype/inter/Inter-Regular.otf
+_xvfb-run: font 'monospace' -> /usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf
+[7586:1211/190326.279616:ERROR:dbus/bus.cc:408] Failed to connect to the bus: Failed to connect to socket /run/dbus/system_bus_socket: No such file or directory
+[7586:1211/190326.634653:ERROR:dbus/bus.cc:408] Failed to connect to the bus: Failed to connect to socket /run/dbus/system_bus_socket: No such file or directory
+[7586:1211/190326.634747:ERROR:dbus/bus.cc:408] Failed to connect to the bus: Failed to connect to socket /run/dbus/system_bus_socket: No such file or directory
+[7586:1211/190326.637193:ERROR:dbus/bus.cc:408] Failed to connect to the bus: Could not parse server address: Unknown address type (examples of valid types are "tcp" and on UNIX "unix")
+[7586:1211/190326.637225:ERROR:dbus/bus.cc:408] Failed to connect to the bus: Could not parse server address: Unknown address type (examples of valid types are "tcp" and on UNIX "unix")
+[7586:1211/190326.637235:ERROR:dbus/bus.cc:408] Failed to connect to the bus: Could not parse server address: Unknown address type (examples of valid types are "tcp" and on UNIX "unix")
+[7586:1211/190326.637241:ERROR:dbus/bus.cc:408] Failed to connect to the bus: Could not parse server address: Unknown address type (examples of valid types are "tcp" and on UNIX "unix")
+[7586:1211/190326.637272:ERROR:dbus/object_proxy.cc:590] Failed to call method: org.freedesktop.DBus.NameHasOwner: object_path= /org/freedesktop/DBus: unknown error type: 
+[7613:1211/190326.704340:ERROR:ui/gl/angle_platform_impl.cc:49] Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+ERR: Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+[7613:1211/190326.704408:ERROR:ui/gl/gl_display.cc:408] EGL Driver message (Critical) eglInitialize: GLX is not present.
+[7613:1211/190326.704419:ERROR:ui/gl/gl_display.cc:680] eglInitialize OpenGL failed with error EGL_NOT_INITIALIZED, trying next display type
+[7613:1211/190326.704796:ERROR:ui/gl/angle_platform_impl.cc:49] Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+ERR: Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+[7613:1211/190326.704816:ERROR:ui/gl/gl_display.cc:408] EGL Driver message (Critical) eglInitialize: GLX is not present.
+[7613:1211/190326.704825:ERROR:ui/gl/gl_display.cc:680] eglInitialize OpenGLES failed with error EGL_NOT_INITIALIZED
+[7613:1211/190326.704832:ERROR:ui/gl/gl_display.cc:715] Initialization of all EGL display types failed.
+[7613:1211/190326.704837:ERROR:ui/ozone/common/gl_ozone_egl.cc:26] GLDisplayEGL::Initialize failed.
+[7613:1211/190326.705343:ERROR:ui/gl/angle_platform_impl.cc:49] Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+ERR: Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+[7613:1211/190326.705359:ERROR:ui/gl/gl_display.cc:408] EGL Driver message (Critical) eglInitialize: GLX is not present.
+[7613:1211/190326.705364:ERROR:ui/gl/gl_display.cc:680] eglInitialize OpenGL failed with error EGL_NOT_INITIALIZED, trying next display type
+[7613:1211/190326.705650:ERROR:ui/gl/angle_platform_impl.cc:49] Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+ERR: Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+[7613:1211/190326.705661:ERROR:ui/gl/gl_display.cc:408] EGL Driver message (Critical) eglInitialize: GLX is not present.
+[7613:1211/190326.705665:ERROR:ui/gl/gl_display.cc:680] eglInitialize OpenGLES failed with error EGL_NOT_INITIALIZED
+[7613:1211/190326.705669:ERROR:ui/gl/gl_display.cc:715] Initialization of all EGL display types failed.
+[7613:1211/190326.705673:ERROR:ui/ozone/common/gl_ozone_egl.cc:26] GLDisplayEGL::Initialize failed.
+[7613:1211/190326.708921:ERROR:components/viz/service/main/viz_main_impl.cc:184] Exiting GPU process due to errors during initialization
+[7633:1211/190326.811050:ERROR:ui/gl/angle_platform_impl.cc:49] Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+ERR: Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+[7633:1211/190326.811107:ERROR:ui/gl/gl_display.cc:408] EGL Driver message (Critical) eglInitialize: GLX is not present.
+[7633:1211/190326.811119:ERROR:ui/gl/gl_display.cc:680] eglInitialize OpenGL failed with error EGL_NOT_INITIALIZED, trying next display type
+[7633:1211/190326.811875:ERROR:ui/gl/angle_platform_impl.cc:49] Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+ERR: Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+[7633:1211/190326.811896:ERROR:ui/gl/gl_display.cc:408] EGL Driver message (Critical) eglInitialize: GLX is not present.
+[7633:1211/190326.811904:ERROR:ui/gl/gl_display.cc:680] eglInitialize OpenGLES failed with error EGL_NOT_INITIALIZED
+[7633:1211/190326.811911:ERROR:ui/gl/gl_display.cc:715] Initialization of all EGL display types failed.
+[7633:1211/190326.811916:ERROR:ui/ozone/common/gl_ozone_egl.cc:26] GLDisplayEGL::Initialize failed.
+[7633:1211/190326.812303:ERROR:ui/gl/angle_platform_impl.cc:49] Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+ERR: Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+[7633:1211/190326.812319:ERROR:ui/gl/gl_display.cc:408] EGL Driver message (Critical) eglInitialize: GLX is not present.
+[7633:1211/190326.812324:ERROR:ui/gl/gl_display.cc:680] eglInitialize OpenGL failed with error EGL_NOT_INITIALIZED, trying next display type
+[7633:1211/190326.812567:ERROR:ui/gl/angle_platform_impl.cc:49] Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+ERR: Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+[7633:1211/190326.812578:ERROR:ui/gl/gl_display.cc:408] EGL Driver message (Critical) eglInitialize: GLX is not present.
+[7633:1211/190326.812584:ERROR:ui/gl/gl_display.cc:680] eglInitialize OpenGLES failed with error EGL_NOT_INITIALIZED
+[7633:1211/190326.812589:ERROR:ui/gl/gl_display.cc:715] Initialization of all EGL display types failed.
+[7633:1211/190326.812594:ERROR:ui/ozone/common/gl_ozone_egl.cc:26] GLDisplayEGL::Initialize failed.
+[7633:1211/190326.813910:ERROR:components/viz/service/main/viz_main_impl.cc:184] Exiting GPU process due to errors during initialization
+[7586:1211/190326.850903:ERROR:dbus/bus.cc:408] Failed to connect to the bus: Failed to connect to socket /run/dbus/system_bus_socket: No such file or directory
+[7586:1211/190326.850967:ERROR:dbus/bus.cc:408] Failed to connect to the bus: Failed to connect to socket /run/dbus/system_bus_socket: No such file or directory
+[7586:1211/190326.850986:ERROR:dbus/bus.cc:408] Failed to connect to the bus: Failed to connect to socket /run/dbus/system_bus_socket: No such file or directory
+[7640:1211/190326.884089:ERROR:ui/gl/angle_platform_impl.cc:49] Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+ERR: Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+[7640:1211/190326.884150:ERROR:ui/gl/gl_display.cc:408] EGL Driver message (Critical) eglInitialize: GLX is not present.
+[7640:1211/190326.884160:ERROR:ui/gl/gl_display.cc:680] eglInitialize OpenGL failed with error EGL_NOT_INITIALIZED, trying next display type
+[7640:1211/190326.884534:ERROR:ui/gl/angle_platform_impl.cc:49] Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+ERR: Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+[7640:1211/190326.884561:ERROR:ui/gl/gl_display.cc:408] EGL Driver message (Critical) eglInitialize: GLX is not present.
+[7640:1211/190326.884569:ERROR:ui/gl/gl_display.cc:680] eglInitialize OpenGLES failed with error EGL_NOT_INITIALIZED
+[7640:1211/190326.884574:ERROR:ui/gl/gl_display.cc:715] Initialization of all EGL display types failed.
+[7640:1211/190326.884579:ERROR:ui/ozone/common/gl_ozone_egl.cc:26] GLDisplayEGL::Initialize failed.
+[7640:1211/190326.884903:ERROR:ui/gl/angle_platform_impl.cc:49] Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+ERR: Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+[7640:1211/190326.884927:ERROR:ui/gl/gl_display.cc:408] EGL Driver message (Critical) eglInitialize: GLX is not present.
+[7640:1211/190326.884932:ERROR:ui/gl/gl_display.cc:680] eglInitialize OpenGL failed with error EGL_NOT_INITIALIZED, trying next display type
+[7640:1211/190326.885053:ERROR:ui/gl/angle_platform_impl.cc:49] Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+ERR: Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+[7640:1211/190326.885073:ERROR:ui/gl/gl_display.cc:408] EGL Driver message (Critical) eglInitialize: GLX is not present.
+[7640:1211/190326.885078:ERROR:ui/gl/gl_display.cc:680] eglInitialize OpenGLES failed with error EGL_NOT_INITIALIZED
+[7640:1211/190326.885082:ERROR:ui/gl/gl_display.cc:715] Initialization of all EGL display types failed.
+[7640:1211/190326.885087:ERROR:ui/ozone/common/gl_ozone_egl.cc:26] GLDisplayEGL::Initialize failed.
+[7640:1211/190326.886881:ERROR:components/viz/service/main/viz_main_impl.cc:184] Exiting GPU process due to errors during initialization
+[90m[main 2026-12-11T19:03:26.924Z][0m update#setState disabled
+[90m[main 2026-12-11T19:03:26.925Z][0m update#ctor - updates are disabled by the environment
+[7586:1211/190326.926375:ERROR:dbus/bus.cc:408] Failed to connect to the bus: Could not parse server address: Unknown address type (examples of valid types are "tcp" and on UNIX "unix")
+[7658:1211/190326.985203:ERROR:ui/gl/angle_platform_impl.cc:49] Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+ERR: Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+[7658:1211/190326.985274:ERROR:ui/gl/gl_display.cc:408] EGL Driver message (Critical) eglInitialize: GLX is not present.
+[7658:1211/190326.985287:ERROR:ui/gl/gl_display.cc:680] eglInitialize OpenGL failed with error EGL_NOT_INITIALIZED, trying next display type
+[7658:1211/190326.985819:ERROR:ui/gl/angle_platform_impl.cc:49] Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+ERR: Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+[7658:1211/190326.986066:ERROR:ui/gl/gl_display.cc:408] EGL Driver message (Critical) eglInitialize: GLX is not present.
+[7658:1211/190326.986104:ERROR:ui/gl/gl_display.cc:680] eglInitialize OpenGLES failed with error EGL_NOT_INITIALIZED
+[7658:1211/190326.986134:ERROR:ui/gl/gl_display.cc:715] Initialization of all EGL display types failed.
+[7658:1211/190326.986238:ERROR:ui/ozone/common/gl_ozone_egl.cc:26] GLDisplayEGL::Initialize failed.
+[7658:1211/190326.986855:ERROR:ui/gl/angle_platform_impl.cc:49] Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+ERR: Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+[7658:1211/190326.987292:ERROR:ui/gl/gl_display.cc:408] EGL Driver message (Critical) eglInitialize: GLX is not present.
+[7658:1211/190326.987348:ERROR:ui/gl/gl_display.cc:680] eglInitialize OpenGL failed with error EGL_NOT_INITIALIZED, trying next display type
+[7658:1211/190326.987665:ERROR:ui/gl/angle_platform_impl.cc:49] Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+ERR: Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+[7658:1211/190326.987835:ERROR:ui/gl/gl_display.cc:408] EGL Driver message (Critical) eglInitialize: GLX is not present.
+[7658:1211/190326.987884:ERROR:ui/gl/gl_display.cc:680] eglInitialize OpenGLES failed with error EGL_NOT_INITIALIZED
+[7658:1211/190326.987930:ERROR:ui/gl/gl_display.cc:715] Initialization of all EGL display types failed.
+[7658:1211/190326.987936:ERROR:ui/ozone/common/gl_ozone_egl.cc:26] GLDisplayEGL::Initialize failed.
+[7658:1211/190326.989572:ERROR:components/viz/service/main/viz_main_impl.cc:184] Exiting GPU process due to errors during initialization
+ChatSessionStore: Migrating 0 chat sessions from storage service to file system
+Started local extension host with pid 7718.
+Started initializing default profile extensions in extensions installation folder. file:///home/gate/codetracer-vscode-extension/.vscode-test/extensions
+Completed initializing default profile extensions in extensions installation folder. file:///home/gate/codetracer-vscode-extension/.vscode-test/extensions
+Loading development extension at /home/gate/codetracer-vscode-extension
+Settings Sync: Account status changed from uninitialized to unavailable
+
+  Extension Test Suite
+[CodeTracer] reinitCommands: codetracerExe =  valid = false
+[CodeTracer] Nim middleware (ct_vscode.js) not available
+[CodeTracer] vscode_host.js is not available: Error: Cannot find module '/home/gate/codetracer-vscode-extension/media/vscode_host.js'
+Require stack:
+- /home/gate/codetracer-vscode-extension/out/sessionHost.js
+- /home/gate/codetracer-vscode-extension/out/panelManager.js
+- /home/gate/codetracer-vscode-extension/out/initPanels.js
+- /home/gate/codetracer-vscode-extension/out/extension.js
+- /nix/store/wfw717jma8kaqgb50pmc5nml9d236khr-vscode-insiders-latest/lib/vscode/resources/app/out/vs/workbench/api/node/extensionHostProcess.js
+	at Module._resolveFilename (node:internal/modules/cjs/loader:1372:15)
+	at n._resolveFilename (node:electron/js2c/utility_init:2:16249)
+	at t._resolveFilename (file:///nix/store/wfw717jma8kaqgb50pmc5nml9d236khr-vscode-insiders-latest/lib/vscode/resources/app/out/vs/workbench/api/node/extensionHostProcess.js:209:22931)
+	at defaultResolveImpl (node:internal/modules/cjs/loader:1028:19)
+	at resolveForCJSWithHooks (node:internal/modules/cjs/loader:1033:22)
+	at Module._load (node:internal/modules/cjs/loader:1182:37)
+	at c._load (node:electron/js2c/node_init:2:17993)
+	at e._load (file:///nix/store/wfw717jma8kaqgb50pmc5nml9d236khr-vscode-insiders-latest/lib/vscode/resources/app/out/vs/workbench/api/node/extensionHostProcess.js:391:5984)
+	at t._load (file:///nix/store/wfw717jma8kaqgb50pmc5nml9d236khr-vscode-insiders-latest/lib/vscode/resources/app/out/vs/workbench/api/node/extensionHostProcess.js:209:22649)
+	at r._load (file:///nix/store/wfw717jma8kaqgb50pmc5nml9d236khr-vscode-insiders-latest/lib/vscode/resources/app/out/vs/workbench/api/node/extensionHostProcess.js:201:25551)
+	at TracingChannel.traceSync (node:diagnostics_channel:322:14)
+	at wrapModuleLoad (node:internal/modules/cjs/loader:242:24)
+	at Module.require (node:internal/modules/cjs/loader:1452:12)
+	at require (node:internal/modules/helpers:135:16)
+	at Object.startSessionHost (/home/gate/codetracer-vscode-extension/out/sessionHost.js:246:15)
+	at reinitCommands (/home/gate/codetracer-vscode-extension/out/extension.js:1231:43)
+	at async activate (/home/gate/codetracer-vscode-extension/out/extension.js:1609:5)
+    ✔ Extension activates
+    ✔ Commands are registered
+    ✔ a Nim trace keeps the sources it steps through beside it
+    ✔ a step in the Low Level Code panel is bound to stepping by instruction
+    ✔ Configuration defaults are available
+    ✔ package.json contributes debugger languages
+    ✔ package.json lets a user set breakpoints in every recorded language
+    ✔ package.json exposes codetracer settings
+  CTFS container version 5
+    ✔ reads exactly container version 5
+    ✔ a direct member of at most one block is read from its tagged data block
+    ✔ an empty member (MapBlock = 0) is present and empty, not absent
+    ✔ a member larger than one block is read through its mapping block
+    ✔ a container of version 4 is refused, naming both versions
+    ✔ a tagged MapBlock with Size above BlockSize is refused
+    ✔ a tagged MapBlock naming block 0 is refused as a null pointer
+    ✔ a tagged MapBlock past the end of the container is refused
+    ✔ a container carrying events.log is refused by name, whatever its size
+    ✔ a container carrying events.fmt is refused by name, whatever its size
+    ✔ MapBlock = 0 with a non-zero Size is refused as a null pointer, not read as empty
+  CTFS meta.dat version 7
+    ✔ reads exactly meta.dat version 7
+    ✔ a v7 meta.dat parses to the recorded fields and its flag words
+    ✔ a v6 meta.dat is refused although its layout is the same, naming both versions
+    ✔ a v5 meta.dat is refused, naming both versions
+    ✔ every other version is refused by name
+    ✔ text that is not UTF-8 is refused, naming the field
+    ✔ a header shorter than 12 bytes is refused
+    ✔ an unknown flags_ext bit is refused, naming the bits
+    ✔ bits 4 and 14 together are refused
+  CTFS paths.dat
+    ✔ bare records are the path bytes
+    ✔ line-count records (bit 14) carry a line count after the path
+    ✔ a line-count record with line_count 0 is refused
+    ✔ Layout A records (bit 4) carry a per-line length table after the path
+    ✔ a Layout A record with line_count 0 is the conventional table and reads as its path
+    ✔ a Layout A record with bytes left over is refused, not read by its prefix
+    ✔ a bare record is not decoded as a framed one when no layout bit is set
+    ✔ a path is the bytes recorded for it, UTF-8 or not, in every layout
+    ✔ offsets that run backwards or past the data are refused
+  readCtfsTrace
+    ✔ source paths come from paths.dat, including a mapped multi-block paths.dat
+    ✔ a trace with an empty paths.dat, or none, has no source paths
+    ✔ a version 4 container is reported and yields nothing
+    ✔ a container carrying events.log is reported and yields nothing
+    ✔ a version 5 meta.dat is reported and yields nothing
+  CodeTracer Collaboration Suite
+    ✔ normalizeCollabTarget handles ws, wss, http join, and query room URLs
+    ✔ collaboration commands are registered after extension activation
+    ✔ CollabClient syncs snapshot, remote ops, follow/unfollow snap-back, and outbound ops (374ms)
+  45 passing (546ms)
+[90m[main 2026-12-11T19:03:30.850Z][0m Extension host with pid 7718 exited with code: 0, signal: unknown.
+Exit code:   0
+run-vscode-test: OK: 45 passing
+--- end
+exit: 0  duration: 10s  end: 2026-12-11T19:03:30Z  [test-vscode]
+
+=== STEP: test-vscode-control
+command: /opt/gate/nixdev.sh --command just test-vscode-control
+as: gate (uid 30033) via: runuser -u gate -- env -i … timeout --kill-after=30 1800 bash -lc 'source ~/gate-env.sh && cd /home/gate/codetracer-vscode-extension && <command>'
+HEAD: 980a6213882c92564912923e69cd2d2cbf422546  tree: a2310671959f9545e6ea3c1a7e2d2f43b57b8bb9
+start: 2026-12-11T19:03:31Z
+--- output
+warning: not writing modified lock file of flake 'git+file:///home/gate/codetracer-vscode-extension':
+• Updated input 'flake-utils':
+    'github:numtide/flake-utils/11707dc2f618dd54ca8739b309ec4fc024de578b?narHash=sha256-l0KFg5HjrsfsO/JpG%2Br7fRrqm12kzFHyUHqHCVpMMbI%3D' (2024-11-13)
+  → 'git+https://github.com/numtide/flake-utils?ref=refs/heads/main&rev=11707dc2f618dd54ca8739b309ec4fc024de578b&shallow=1' (2024-11-13)
+• Updated input 'flake-utils/systems':
+    'github:nix-systems/default/da67096a3b9bf56a91d16901293e51ba5b49a27e?narHash=sha256-Vy1rq5AaRuLzOxct8nz4T6wlgyUR7zLU309k9mBC768%3D' (2023-04-09)
+  → 'git+https://github.com/nix-systems/default?ref=refs/heads/main&rev=da67096a3b9bf56a91d16901293e51ba5b49a27e&shallow=1' (2023-04-09)
+• Updated input 'nixpkgs':
+    'github:NixOS/nixpkgs/fdc7b8f7b30fdbedec91b71ed82f36e1637483ed?narHash=sha256-a%2B%2BtZ1RQsDb1I0NHrFwdGuRlR5TORvCEUksM459wKUA%3D' (2026-03-23)
+  → 'git+https://github.com/NixOS/nixpkgs?ref=refs/heads/master&rev=fdc7b8f7b30fdbedec91b71ed82f36e1637483ed&shallow=1' (2026-03-23)
+CodeTracer Extension Dev Shell: Node v22.22.1
+just _xvfb-run "bash scripts/check-test-vscode-control.sh"
+_xvfb-run: font 'sans' -> /usr/share/fonts/opentype/inter/Inter-Regular.otf
+_xvfb-run: font 'monospace' -> /usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf
+test-vscode-control: running the always-throwing control (out/test-control/throws.control.js)
+[7873:1211/190337.097271:ERROR:dbus/bus.cc:408] Failed to connect to the bus: Failed to connect to socket /run/dbus/system_bus_socket: No such file or directory
+[7873:1211/190337.469268:ERROR:dbus/bus.cc:408] Failed to connect to the bus: Failed to connect to socket /run/dbus/system_bus_socket: No such file or directory
+[7873:1211/190337.469362:ERROR:dbus/bus.cc:408] Failed to connect to the bus: Failed to connect to socket /run/dbus/system_bus_socket: No such file or directory
+[7873:1211/190337.470705:ERROR:dbus/bus.cc:408] Failed to connect to the bus: Could not parse server address: Unknown address type (examples of valid types are "tcp" and on UNIX "unix")
+[7873:1211/190337.470727:ERROR:dbus/bus.cc:408] Failed to connect to the bus: Could not parse server address: Unknown address type (examples of valid types are "tcp" and on UNIX "unix")
+[7873:1211/190337.470735:ERROR:dbus/bus.cc:408] Failed to connect to the bus: Could not parse server address: Unknown address type (examples of valid types are "tcp" and on UNIX "unix")
+[7873:1211/190337.470740:ERROR:dbus/bus.cc:408] Failed to connect to the bus: Could not parse server address: Unknown address type (examples of valid types are "tcp" and on UNIX "unix")
+[7873:1211/190337.470749:ERROR:dbus/object_proxy.cc:590] Failed to call method: org.freedesktop.DBus.NameHasOwner: object_path= /org/freedesktop/DBus: unknown error type: 
+[7904:1211/190337.521464:ERROR:ui/gl/angle_platform_impl.cc:49] Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+ERR: Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+[7904:1211/190337.521506:ERROR:ui/gl/gl_display.cc:408] EGL Driver message (Critical) eglInitialize: GLX is not present.
+[7904:1211/190337.521518:ERROR:ui/gl/gl_display.cc:680] eglInitialize OpenGL failed with error EGL_NOT_INITIALIZED, trying next display type
+[7904:1211/190337.521853:ERROR:ui/gl/angle_platform_impl.cc:49] Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+ERR: Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+[7904:1211/190337.521863:ERROR:ui/gl/gl_display.cc:408] EGL Driver message (Critical) eglInitialize: GLX is not present.
+[7904:1211/190337.521868:ERROR:ui/gl/gl_display.cc:680] eglInitialize OpenGLES failed with error EGL_NOT_INITIALIZED
+[7904:1211/190337.521871:ERROR:ui/gl/gl_display.cc:715] Initialization of all EGL display types failed.
+[7904:1211/190337.521874:ERROR:ui/ozone/common/gl_ozone_egl.cc:26] GLDisplayEGL::Initialize failed.
+[7904:1211/190337.522179:ERROR:ui/gl/angle_platform_impl.cc:49] Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+ERR: Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+[7904:1211/190337.522190:ERROR:ui/gl/gl_display.cc:408] EGL Driver message (Critical) eglInitialize: GLX is not present.
+[7904:1211/190337.522193:ERROR:ui/gl/gl_display.cc:680] eglInitialize OpenGL failed with error EGL_NOT_INITIALIZED, trying next display type
+[7904:1211/190337.522254:ERROR:ui/gl/angle_platform_impl.cc:49] Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+ERR: Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+[7904:1211/190337.522261:ERROR:ui/gl/gl_display.cc:408] EGL Driver message (Critical) eglInitialize: GLX is not present.
+[7904:1211/190337.522264:ERROR:ui/gl/gl_display.cc:680] eglInitialize OpenGLES failed with error EGL_NOT_INITIALIZED
+[7904:1211/190337.522267:ERROR:ui/gl/gl_display.cc:715] Initialization of all EGL display types failed.
+[7904:1211/190337.522270:ERROR:ui/ozone/common/gl_ozone_egl.cc:26] GLDisplayEGL::Initialize failed.
+[7904:1211/190337.525031:ERROR:components/viz/service/main/viz_main_impl.cc:184] Exiting GPU process due to errors during initialization
+[7873:1211/190337.611711:ERROR:dbus/bus.cc:408] Failed to connect to the bus: Failed to connect to socket /run/dbus/system_bus_socket: No such file or directory
+[7873:1211/190337.611762:ERROR:dbus/bus.cc:408] Failed to connect to the bus: Failed to connect to socket /run/dbus/system_bus_socket: No such file or directory
+[7873:1211/190337.611780:ERROR:dbus/bus.cc:408] Failed to connect to the bus: Failed to connect to socket /run/dbus/system_bus_socket: No such file or directory
+[7925:1211/190337.630753:ERROR:ui/gl/angle_platform_impl.cc:49] Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+ERR: Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+[7925:1211/190337.630820:ERROR:ui/gl/gl_display.cc:408] EGL Driver message (Critical) eglInitialize: GLX is not present.
+[7925:1211/190337.630832:ERROR:ui/gl/gl_display.cc:680] eglInitialize OpenGL failed with error EGL_NOT_INITIALIZED, trying next display type
+[7925:1211/190337.630924:ERROR:ui/gl/angle_platform_impl.cc:49] Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+ERR: Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+[7925:1211/190337.630944:ERROR:ui/gl/gl_display.cc:408] EGL Driver message (Critical) eglInitialize: GLX is not present.
+[7925:1211/190337.630950:ERROR:ui/gl/gl_display.cc:680] eglInitialize OpenGLES failed with error EGL_NOT_INITIALIZED
+[7925:1211/190337.630956:ERROR:ui/gl/gl_display.cc:715] Initialization of all EGL display types failed.
+[7925:1211/190337.630961:ERROR:ui/ozone/common/gl_ozone_egl.cc:26] GLDisplayEGL::Initialize failed.
+[7925:1211/190337.631238:ERROR:ui/gl/angle_platform_impl.cc:49] Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+ERR: Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+[7925:1211/190337.631252:ERROR:ui/gl/gl_display.cc:408] EGL Driver message (Critical) eglInitialize: GLX is not present.
+[7925:1211/190337.631257:ERROR:ui/gl/gl_display.cc:680] eglInitialize OpenGL failed with error EGL_NOT_INITIALIZED, trying next display type
+[7925:1211/190337.631313:ERROR:ui/gl/angle_platform_impl.cc:49] Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+ERR: Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+[7925:1211/190337.631323:ERROR:ui/gl/gl_display.cc:408] EGL Driver message (Critical) eglInitialize: GLX is not present.
+[7925:1211/190337.631327:ERROR:ui/gl/gl_display.cc:680] eglInitialize OpenGLES failed with error EGL_NOT_INITIALIZED
+[7925:1211/190337.631332:ERROR:ui/gl/gl_display.cc:715] Initialization of all EGL display types failed.
+[7925:1211/190337.631336:ERROR:ui/ozone/common/gl_ozone_egl.cc:26] GLDisplayEGL::Initialize failed.
+[7925:1211/190337.632431:ERROR:components/viz/service/main/viz_main_impl.cc:184] Exiting GPU process due to errors during initialization
+[90m[main 2026-12-11T19:03:37.711Z][0m update#setState disabled
+[90m[main 2026-12-11T19:03:37.713Z][0m update#ctor - updates are disabled by the environment
+[7873:1211/190337.714537:ERROR:dbus/bus.cc:408] Failed to connect to the bus: Could not parse server address: Unknown address type (examples of valid types are "tcp" and on UNIX "unix")
+[7951:1211/190337.786936:ERROR:ui/gl/angle_platform_impl.cc:49] Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+ERR: Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+[7951:1211/190337.787001:ERROR:ui/gl/gl_display.cc:408] EGL Driver message (Critical) eglInitialize: GLX is not present.
+[7951:1211/190337.787015:ERROR:ui/gl/gl_display.cc:680] eglInitialize OpenGL failed with error EGL_NOT_INITIALIZED, trying next display type
+[7951:1211/190337.787093:ERROR:ui/gl/angle_platform_impl.cc:49] Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+ERR: Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+[7951:1211/190337.787104:ERROR:ui/gl/gl_display.cc:408] EGL Driver message (Critical) eglInitialize: GLX is not present.
+[7951:1211/190337.787111:ERROR:ui/gl/gl_display.cc:680] eglInitialize OpenGLES failed with error EGL_NOT_INITIALIZED
+[7951:1211/190337.787116:ERROR:ui/gl/gl_display.cc:715] Initialization of all EGL display types failed.
+[7951:1211/190337.787121:ERROR:ui/ozone/common/gl_ozone_egl.cc:26] GLDisplayEGL::Initialize failed.
+[7951:1211/190337.787526:ERROR:ui/gl/angle_platform_impl.cc:49] Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+ERR: Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+[7951:1211/190337.787555:ERROR:ui/gl/gl_display.cc:408] EGL Driver message (Critical) eglInitialize: GLX is not present.
+[7951:1211/190337.787560:ERROR:ui/gl/gl_display.cc:680] eglInitialize OpenGL failed with error EGL_NOT_INITIALIZED, trying next display type
+[7951:1211/190337.787636:ERROR:ui/gl/angle_platform_impl.cc:49] Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+ERR: Display.cpp:1079 (initialize): ANGLE Display::initialize error 12289: GLX is not present.
+[7951:1211/190337.787656:ERROR:ui/gl/gl_display.cc:408] EGL Driver message (Critical) eglInitialize: GLX is not present.
+[7951:1211/190337.787661:ERROR:ui/gl/gl_display.cc:680] eglInitialize OpenGLES failed with error EGL_NOT_INITIALIZED
+[7951:1211/190337.787666:ERROR:ui/gl/gl_display.cc:715] Initialization of all EGL display types failed.
+[7951:1211/190337.787670:ERROR:ui/ozone/common/gl_ozone_egl.cc:26] GLDisplayEGL::Initialize failed.
+[7951:1211/190337.790556:ERROR:components/viz/service/main/viz_main_impl.cc:184] Exiting GPU process due to errors during initialization
+[7936:1211/190337.965389:ERROR:gpu/ipc/client/command_buffer_proxy_impl.cc:127] ContextResult::kTransientFailure: Failed to send GpuControl.CreateCommandBuffer.
+ChatSessionStore: Migrating 0 chat sessions from storage service to file system
+Started local extension host with pid 8012.
+Loading development extension at /home/gate/codetracer-vscode-extension
+Settings Sync: Account status changed from uninitialized to unavailable
+
+  test-vscode positive control
+[CodeTracer] reinitCommands: codetracerExe =  valid = false
+[CodeTracer] Nim middleware (ct_vscode.js) not available
+[CodeTracer] vscode_host.js is not available: Error: Cannot find module '/home/gate/codetracer-vscode-extension/media/vscode_host.js'
+Require stack:
+- /home/gate/codetracer-vscode-extension/out/sessionHost.js
+- /home/gate/codetracer-vscode-extension/out/panelManager.js
+- /home/gate/codetracer-vscode-extension/out/initPanels.js
+- /home/gate/codetracer-vscode-extension/out/extension.js
+- /nix/store/wfw717jma8kaqgb50pmc5nml9d236khr-vscode-insiders-latest/lib/vscode/resources/app/out/vs/workbench/api/node/extensionHostProcess.js
+	at Module._resolveFilename (node:internal/modules/cjs/loader:1372:15)
+	at n._resolveFilename (node:electron/js2c/utility_init:2:16249)
+	at t._resolveFilename (file:///nix/store/wfw717jma8kaqgb50pmc5nml9d236khr-vscode-insiders-latest/lib/vscode/resources/app/out/vs/workbench/api/node/extensionHostProcess.js:209:22931)
+	at defaultResolveImpl (node:internal/modules/cjs/loader:1028:19)
+	at resolveForCJSWithHooks (node:internal/modules/cjs/loader:1033:22)
+	at Module._load (node:internal/modules/cjs/loader:1182:37)
+	at c._load (node:electron/js2c/node_init:2:17993)
+	at e._load (file:///nix/store/wfw717jma8kaqgb50pmc5nml9d236khr-vscode-insiders-latest/lib/vscode/resources/app/out/vs/workbench/api/node/extensionHostProcess.js:391:5984)
+	at t._load (file:///nix/store/wfw717jma8kaqgb50pmc5nml9d236khr-vscode-insiders-latest/lib/vscode/resources/app/out/vs/workbench/api/node/extensionHostProcess.js:209:22649)
+	at r._load (file:///nix/store/wfw717jma8kaqgb50pmc5nml9d236khr-vscode-insiders-latest/lib/vscode/resources/app/out/vs/workbench/api/node/extensionHostProcess.js:201:25551)
+	at TracingChannel.traceSync (node:diagnostics_channel:322:14)
+	at wrapModuleLoad (node:internal/modules/cjs/loader:242:24)
+	at Module.require (node:internal/modules/cjs/loader:1452:12)
+	at require (node:internal/modules/helpers:135:16)
+	at Object.startSessionHost (/home/gate/codetracer-vscode-extension/out/sessionHost.js:246:15)
+	at reinitCommands (/home/gate/codetracer-vscode-extension/out/extension.js:1231:43)
+	at async activate (/home/gate/codetracer-vscode-extension/out/extension.js:1609:5)
+    1) this test always throws
+  0 passing (101ms)
+  1 failing
+  1) test-vscode positive control
+       this test always throws:
+     Error: POSITIVE-CONTROL: this failure is expected
+  	at Context.<anonymous> (out/test-control/throws.control.js:15:15)
+  	at process.processImmediate (node:internal/timers:485:21)
+
+1 test failed.
+[90m[main 2026-12-11T19:03:40.180Z][0m Extension host with pid 8012 exited with code: 0, signal: unknown.
+Exit code:   1
+run-vscode-test: vscode-test exited with status 1
+test-vscode-control: ok: the control run exited non-zero (1)
+test-vscode-control: ok: the output contains 'this test always throws'
+test-vscode-control: ok: the output contains 'POSITIVE-CONTROL: this failure is expected'
+test-vscode-control: PASSED
+--- end
+exit: 0  duration: 9s  end: 2026-12-11T19:03:40Z  [test-vscode-control]
+
+=== STEP: test-dev-shell
+command: /opt/gate/nixdev.sh --command just test-dev-shell
+as: gate (uid 30033) via: runuser -u gate -- env -i … timeout --kill-after=30 900 bash -lc 'source ~/gate-env.sh && cd /home/gate/codetracer-vscode-extension && <command>'
+HEAD: 980a6213882c92564912923e69cd2d2cbf422546  tree: a2310671959f9545e6ea3c1a7e2d2f43b57b8bb9
+start: 2026-12-11T19:03:40Z
+--- output
+warning: not writing modified lock file of flake 'git+file:///home/gate/codetracer-vscode-extension':
+• Updated input 'flake-utils':
+    'github:numtide/flake-utils/11707dc2f618dd54ca8739b309ec4fc024de578b?narHash=sha256-l0KFg5HjrsfsO/JpG%2Br7fRrqm12kzFHyUHqHCVpMMbI%3D' (2024-11-13)
+  → 'git+https://github.com/numtide/flake-utils?ref=refs/heads/main&rev=11707dc2f618dd54ca8739b309ec4fc024de578b&shallow=1' (2024-11-13)
+• Updated input 'flake-utils/systems':
+    'github:nix-systems/default/da67096a3b9bf56a91d16901293e51ba5b49a27e?narHash=sha256-Vy1rq5AaRuLzOxct8nz4T6wlgyUR7zLU309k9mBC768%3D' (2023-04-09)
+  → 'git+https://github.com/nix-systems/default?ref=refs/heads/main&rev=da67096a3b9bf56a91d16901293e51ba5b49a27e&shallow=1' (2023-04-09)
+• Updated input 'nixpkgs':
+    'github:NixOS/nixpkgs/fdc7b8f7b30fdbedec91b71ed82f36e1637483ed?narHash=sha256-a%2B%2BtZ1RQsDb1I0NHrFwdGuRlR5TORvCEUksM459wKUA%3D' (2026-03-23)
+  → 'git+https://github.com/NixOS/nixpkgs?ref=refs/heads/master&rev=fdc7b8f7b30fdbedec91b71ed82f36e1637483ed&shallow=1' (2026-03-23)
+CodeTracer Extension Dev Shell: Node v22.22.1
+bash scripts/test-dev-shell.sh
+Checking dev shell: aarch64-darwin
+Checking dev shell: x86_64-darwin
+evaluation warning: Nixpkgs 26.05 will be the last release to support x86_64-darwin; see https://nixos.org/manual/nixpkgs/unstable/release-notes#x86_64-darwin-26.05
+Checking dev shell: x86_64-linux
+evaluation warning: The xorg package set has been deprecated, 'xorg.libX11' has been renamed to 'libx11'
+evaluation warning: The xorg package set has been deprecated, 'xorg.xorgserver' has been renamed to 'xorg-server'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libXcomposite' has been renamed to 'libxcomposite'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libXdamage' has been renamed to 'libxdamage'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libXext' has been renamed to 'libxext'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libXfixes' has been renamed to 'libxfixes'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libXrandr' has been renamed to 'libxrandr'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libX11' has been renamed to 'libx11'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libXcomposite' has been renamed to 'libxcomposite'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libXdamage' has been renamed to 'libxdamage'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libXext' has been renamed to 'libxext'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libXfixes' has been renamed to 'libxfixes'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libXrandr' has been renamed to 'libxrandr'
+Checking dev shell: aarch64-linux
+evaluation warning: The xorg package set has been deprecated, 'xorg.libX11' has been renamed to 'libx11'
+evaluation warning: The xorg package set has been deprecated, 'xorg.xorgserver' has been renamed to 'xorg-server'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libXcomposite' has been renamed to 'libxcomposite'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libXdamage' has been renamed to 'libxdamage'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libXext' has been renamed to 'libxext'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libXfixes' has been renamed to 'libxfixes'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libXrandr' has been renamed to 'libxrandr'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libX11' has been renamed to 'libx11'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libXcomposite' has been renamed to 'libxcomposite'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libXdamage' has been renamed to 'libxdamage'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libXext' has been renamed to 'libxext'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libXfixes' has been renamed to 'libxfixes'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libXrandr' has been renamed to 'libxrandr'
+--- end
+exit: 0  duration: 35s  end: 2026-12-11T19:04:15Z  [test-dev-shell]
+
+=== STEP: test-prepare-wdio-codetracer-bin
+command: /opt/gate/nixdev.sh --command just test-prepare-wdio-codetracer-bin
+as: gate (uid 30033) via: runuser -u gate -- env -i … timeout --kill-after=30 900 bash -lc 'source ~/gate-env.sh && cd /home/gate/codetracer-vscode-extension && <command>'
+HEAD: 980a6213882c92564912923e69cd2d2cbf422546  tree: a2310671959f9545e6ea3c1a7e2d2f43b57b8bb9
+start: 2026-12-11T19:04:15Z
+--- output
+warning: not writing modified lock file of flake 'git+file:///home/gate/codetracer-vscode-extension':
+• Updated input 'flake-utils':
+    'github:numtide/flake-utils/11707dc2f618dd54ca8739b309ec4fc024de578b?narHash=sha256-l0KFg5HjrsfsO/JpG%2Br7fRrqm12kzFHyUHqHCVpMMbI%3D' (2024-11-13)
+  → 'git+https://github.com/numtide/flake-utils?ref=refs/heads/main&rev=11707dc2f618dd54ca8739b309ec4fc024de578b&shallow=1' (2024-11-13)
+• Updated input 'flake-utils/systems':
+    'github:nix-systems/default/da67096a3b9bf56a91d16901293e51ba5b49a27e?narHash=sha256-Vy1rq5AaRuLzOxct8nz4T6wlgyUR7zLU309k9mBC768%3D' (2023-04-09)
+  → 'git+https://github.com/nix-systems/default?ref=refs/heads/main&rev=da67096a3b9bf56a91d16901293e51ba5b49a27e&shallow=1' (2023-04-09)
+• Updated input 'nixpkgs':
+    'github:NixOS/nixpkgs/fdc7b8f7b30fdbedec91b71ed82f36e1637483ed?narHash=sha256-a%2B%2BtZ1RQsDb1I0NHrFwdGuRlR5TORvCEUksM459wKUA%3D' (2026-03-23)
+  → 'git+https://github.com/NixOS/nixpkgs?ref=refs/heads/master&rev=fdc7b8f7b30fdbedec91b71ed82f36e1637483ed&shallow=1' (2026-03-23)
+CodeTracer Extension Dev Shell: Node v22.22.1
+bash scripts/test-prepare-wdio-codetracer-bin.sh
+prepare-wdio-codetracer-bin: a sibling binary that cannot start is rebuilt once, or the step fails naming it
+--- end
+exit: 0  duration: 8s  end: 2026-12-11T19:04:23Z  [test-prepare-wdio-codetracer-bin]
+
+=== STEP: pre-commit
+command: set -euo pipefail
+merged="$(git rev-parse HEAD)"
+git reset -q --soft 163b844039a020adfa467a33525ec246e417b085
+trap 'git reset -q --soft "$merged"; echo "HEAD restored to $(git rev-parse HEAD)"' EXIT
+echo "HEAD soft-reset to 163b844039a020adfa467a33525ec246e417b085 (base); index tree: $(git write-tree) (merged: $merged)"
+echo "--- staged vs base, what the hooks see (name-status):"
+git diff --staged --name-status
+echo "--- added files (diff-filter=A) and their sizes:"
+git diff --staged --name-only --diff-filter=A -z | xargs -0 -r ls -l --
+echo "--- pre-commit $(~/.venvs/pre-commit/bin/pre-commit --version | cut -d" " -f2)"
+~/.venvs/pre-commit/bin/pre-commit run --all-files --verbose --show-diff-on-failure
+as: gate (uid 30033) via: runuser -u gate -- env -i … timeout --kill-after=30 900 bash -lc 'source ~/gate-env.sh && cd /home/gate/codetracer-vscode-extension && <command>'
+HEAD: 980a6213882c92564912923e69cd2d2cbf422546  tree: a2310671959f9545e6ea3c1a7e2d2f43b57b8bb9
+start: 2026-12-11T19:04:23Z
+--- output
+HEAD soft-reset to 163b844039a020adfa467a33525ec246e417b085 (base); index tree: a2310671959f9545e6ea3c1a7e2d2f43b57b8bb9 (merged: 980a6213882c92564912923e69cd2d2cbf422546)
+--- staged vs base, what the hooks see (name-status):
+M	.agents/codebase-insights.txt
+A	test/wdio/helpers/event-log.test.ts
+A	test/wdio/helpers/event-log.ts
+M	test/wdio/helpers/flow-at-stop.test.ts
+A	test/wdio/helpers/flow-fixtures.ts
+M	test/wdio/helpers/language-smoke-helpers.test.ts
+M	test/wdio/helpers/language-smoke-helpers.ts
+A	test/wdio/helpers/language-smoke-suite.test.ts
+--- added files (diff-filter=A) and their sizes:
+-rw-r--r-- 1 gate gate  6567 Dec 11 18:56 test/wdio/helpers/event-log.test.ts
+-rw-r--r-- 1 gate gate  4601 Dec 11 18:56 test/wdio/helpers/event-log.ts
+-rw-r--r-- 1 gate gate   908 Dec 11 18:56 test/wdio/helpers/flow-fixtures.ts
+-rw-r--r-- 1 gate gate 18237 Dec 11 18:56 test/wdio/helpers/language-smoke-suite.test.ts
+--- pre-commit 4.7.0
+[INFO] Initializing environment for https://github.com/pre-commit/pre-commit-hooks.
+[INFO] Initializing environment for https://github.com/metacraft-labs/devops-modules.
+[INFO] Installing environment for https://github.com/pre-commit/pre-commit-hooks.
+[INFO] Once installed this environment will be reused.
+[INFO] This may take a few minutes...
+[INFO] Installing environment for https://github.com/metacraft-labs/devops-modules.
+[INFO] Once installed this environment will be reused.
+[INFO] This may take a few minutes...
+check for added large files..............................................Passed
+- hook id: check-added-large-files
+- duration: 0.07s
+ban added .ct recordings.............................(no files to check)Skipped
+- hook id: ban-added-ct-recordings
+HEAD restored to 980a6213882c92564912923e69cd2d2cbf422546
+--- end
+exit: 0  duration: 10s  end: 2026-12-11T19:04:33Z  [pre-commit]
+
+=== STEP: test-stylus-fixture
+command: /opt/gate/nixdev.sh --command just test-stylus-fixture
+as: gate (uid 30033) via: runuser -u gate -- env -i … timeout --kill-after=30 600 bash -lc 'source ~/gate-env.sh && cd /home/gate/codetracer-vscode-extension && <command>'
+HEAD: 980a6213882c92564912923e69cd2d2cbf422546  tree: a2310671959f9545e6ea3c1a7e2d2f43b57b8bb9
+start: 2026-12-11T19:04:33Z
+--- output
+warning: not writing modified lock file of flake 'git+file:///home/gate/codetracer-vscode-extension':
+• Updated input 'flake-utils':
+    'github:numtide/flake-utils/11707dc2f618dd54ca8739b309ec4fc024de578b?narHash=sha256-l0KFg5HjrsfsO/JpG%2Br7fRrqm12kzFHyUHqHCVpMMbI%3D' (2024-11-13)
+  → 'git+https://github.com/numtide/flake-utils?ref=refs/heads/main&rev=11707dc2f618dd54ca8739b309ec4fc024de578b&shallow=1' (2024-11-13)
+• Updated input 'flake-utils/systems':
+    'github:nix-systems/default/da67096a3b9bf56a91d16901293e51ba5b49a27e?narHash=sha256-Vy1rq5AaRuLzOxct8nz4T6wlgyUR7zLU309k9mBC768%3D' (2023-04-09)
+  → 'git+https://github.com/nix-systems/default?ref=refs/heads/main&rev=da67096a3b9bf56a91d16901293e51ba5b49a27e&shallow=1' (2023-04-09)
+• Updated input 'nixpkgs':
+    'github:NixOS/nixpkgs/fdc7b8f7b30fdbedec91b71ed82f36e1637483ed?narHash=sha256-a%2B%2BtZ1RQsDb1I0NHrFwdGuRlR5TORvCEUksM459wKUA%3D' (2026-03-23)
+  → 'git+https://github.com/NixOS/nixpkgs?ref=refs/heads/master&rev=fdc7b8f7b30fdbedec91b71ed82f36e1637483ed&shallow=1' (2026-03-23)
+CodeTracer Extension Dev Shell: Node v22.22.1
+bash scripts/test-stylus-fixture.sh
+scripts/test-stylus-fixture.sh: line 7: cd: /home/gate/codetracer-vscode-extension/../codetracer: No such file or directory
+error: Recipe `test-stylus-fixture` failed on line 284 with exit code 1
+--- end
+exit: 1  duration: 4s  end: 2026-12-11T19:04:37Z  [test-stylus-fixture]
+
+=== STEP: test-wdio
+command: /opt/gate/nixdev.sh --command just test-wdio
+as: gate (uid 30033) via: runuser -u gate -- env -i … timeout --kill-after=30 900 bash -lc 'source ~/gate-env.sh && cd /home/gate/codetracer-vscode-extension && <command>'
+HEAD: 980a6213882c92564912923e69cd2d2cbf422546  tree: a2310671959f9545e6ea3c1a7e2d2f43b57b8bb9
+start: 2026-12-11T19:04:37Z
+--- output
+warning: not writing modified lock file of flake 'git+file:///home/gate/codetracer-vscode-extension':
+• Updated input 'flake-utils':
+    'github:numtide/flake-utils/11707dc2f618dd54ca8739b309ec4fc024de578b?narHash=sha256-l0KFg5HjrsfsO/JpG%2Br7fRrqm12kzFHyUHqHCVpMMbI%3D' (2024-11-13)
+  → 'git+https://github.com/numtide/flake-utils?ref=refs/heads/main&rev=11707dc2f618dd54ca8739b309ec4fc024de578b&shallow=1' (2024-11-13)
+• Updated input 'flake-utils/systems':
+    'github:nix-systems/default/da67096a3b9bf56a91d16901293e51ba5b49a27e?narHash=sha256-Vy1rq5AaRuLzOxct8nz4T6wlgyUR7zLU309k9mBC768%3D' (2023-04-09)
+  → 'git+https://github.com/nix-systems/default?ref=refs/heads/main&rev=da67096a3b9bf56a91d16901293e51ba5b49a27e&shallow=1' (2023-04-09)
+• Updated input 'nixpkgs':
+    'github:NixOS/nixpkgs/fdc7b8f7b30fdbedec91b71ed82f36e1637483ed?narHash=sha256-a%2B%2BtZ1RQsDb1I0NHrFwdGuRlR5TORvCEUksM459wKUA%3D' (2026-03-23)
+  → 'git+https://github.com/NixOS/nixpkgs?ref=refs/heads/master&rev=fdc7b8f7b30fdbedec91b71ed82f36e1637483ed&shallow=1' (2026-03-23)
+CodeTracer Extension Dev Shell: Node v22.22.1
+scripts/prepare-wdio-fixtures.sh all
+FAIL: CodeTracer repo not found. Set CODETRACER_PATH, CODETRACER_DIR, or CODETRACER_ROOT.
+error: Recipe `prepare-wdio-fixtures` failed on line 265 with exit code 1
+--- end
+exit: 1  duration: 4s  end: 2026-12-11T19:04:41Z  [test-wdio]
+
+=== RE-RUN: test-wdio-smoke with the proxy variables unset (environment correction, no code change)
+The merged-tree test-wdio-smoke above failed before any test ran: WebDriver could not create a session
+('upstream request failed' from http://localhost:<chromedriver>/session). Cause: node_modules/wdio-vscode-service/dist/launcher.js
+calls setGlobalDispatcher(new ProxyAgent(HTTPS_PROXY)) whenever HTTPS_PROXY/https_proxy/npm_config_proxy is set, and that
+agent ignores NO_PROXY, so webdriver's requests to the local chromedriver go to this session's egress relay. CI runners
+set no proxy. The step is run again on the same tree with those variables unset inside the dev shell.
+
+=== STEP: test-wdio-smoke-noproxy
+command: /opt/gate/nixdev.sh --command env -u HTTPS_PROXY -u https_proxy -u npm_config_https_proxy -u npm_config_proxy just test-wdio-smoke
+as: gate (uid 30033) via: runuser -u gate -- env -i … timeout --kill-after=30 1800 bash -lc 'source ~/gate-env.sh && cd /home/gate/codetracer-vscode-extension && <command>'
+HEAD: 980a6213882c92564912923e69cd2d2cbf422546  tree: a2310671959f9545e6ea3c1a7e2d2f43b57b8bb9
+start: 2026-12-11T19:05:03Z
+--- output: 931608 bytes (this step's whole section, header to exit line), moved verbatim to
+    .land/gate-1.test-wdio-smoke-noproxy.log  sha256 aaf69abc491e128acbb7a074ee8ad091054061c43ee038881cb442b9052814bd
+    so that no added file exceeds .pre-commit-config.yaml's check-added-large-files limit (1024 KB);
+    almost all of it is VS Code's console output that WDIO (logLevel 'info') relays through chromedriver.
+    Its spec reporter lines, and the last lines of the output:
+    [chrome 138.0.7204.235 linux #0-0] Running: chrome (v138.0.7204.235) on linux
+    [chrome 138.0.7204.235 linux #0-0] Session ID: b5ea5a0ccd4ade0f825e19bea92ec0de
+    [chrome 138.0.7204.235 linux #0-0]
+    [chrome 138.0.7204.235 linux #0-0] » test/wdio/specs/hello-vscode.e2e.ts
+    [chrome 138.0.7204.235 linux #0-0] CodeTracer Extension - Smoke Test
+    [chrome 138.0.7204.235 linux #0-0]    ✓ can launch VS Code and read the title bar
+    [chrome 138.0.7204.235 linux #0-0]    ✓ has CodeTracer extension installed
+    [chrome 138.0.7204.235 linux #0-0]    ✓ can activate the extension
+    [chrome 138.0.7204.235 linux #0-0]    ✓ registers essential ct-vscode commands
+    [chrome 138.0.7204.235 linux #0-0]    ✓ has expected resource files in the extension directory
+    [chrome 138.0.7204.235 linux #0-0]    ? opens a panel whose webview loads vscode_panel.js alone, and mounts it
+    [chrome 138.0.7204.235 linux #0-0]    - opens a panel whose webview loads vscode_panel.js alone, and mounts it
+    [chrome 138.0.7204.235 linux #0-0]
+    [chrome 138.0.7204.235 linux #0-0] 5 passing (2.2s)
+    [chrome 138.0.7204.235 linux #0-0] 1 skipped
+    Spec Files:	 1 passed, 1 total (100% completed) in 00:00:08  
+    ...
+    
+    2026-12-11T19:05:23.132Z INFO @wdio/local-runner: Shutting down spawned worker
+    2026-12-11T19:05:23.383Z INFO @wdio/local-runner: Waiting for 0 to shut down gracefully
+    2026-12-11T19:05:23.383Z INFO @wdio/local-runner: shutting down
+    2026-12-11T19:05:23.383Z INFO @wdio/cli:launcher: Run onComplete hook
+    WebdriverIO CodeTracer Extension Tests Completed
+--- end
+exit: 0  duration: 20s  end: 2026-12-11T19:05:23Z  [test-wdio-smoke-noproxy]
+
+
+=== BASE COMPARISON
+Landing convention (b): a red check is pre-existing only if it is identical at base (same test, same failure).
+Each merged-tree failure was run again, as the same user in the same environment, on a clone of the base
+agents @ 163b844039a020adfa467a33525ec246e417b085 (after its own `install`). The base runs' complete
+outputs follow this table; the merged runs' outputs are in the steps above.
+step | merged | base | note
+test-wdio-smoke | merged: FAIL | base: FAIL | IDENTICAL and environmental: on both trees no test ran; WebDriver's
+    session creation fails four times with 'Could not parse response body: "upstream request failed" when running
+    "http://localhost:<chromedriver port>/session" with method "POST"', then 'Spec Files: 0 passed, 1 failed, 1 total'
+    (the same lines, the same counts at base). Cause: wdio-vscode-service's launcher installs a global undici
+    ProxyAgent from this session's HTTPS_PROXY that ignores NO_PROXY. Re-run on the merged tree with the proxy
+    variables unset (test-wdio-smoke-noproxy): PASS, 5 passing, 1 skipped by the spec's design (no `just build` bundle).
+test-stylus-fixture | merged: FAIL | base: FAIL | IDENTICAL, environmental, counted NOT RUN:
+    'scripts/test-stylus-fixture.sh: line 7: cd: <checkout>/../codetracer: No such file or directory'
+    ('Recipe `test-stylus-fixture` failed on line 284 with exit code 1'); the paths differ only by checkout location.
+test-wdio | merged: FAIL | base: FAIL | IDENTICAL, environmental, counted NOT RUN: `prepare-wdio-fixtures.sh all`:
+    'FAIL: CodeTracer repo not found. Set CODETRACER_PATH, CODETRACER_DIR, or CODETRACER_ROOT.'
+    ('Recipe `prepare-wdio-fixtures` failed on line 265 with exit code 1').
+No step that passes at base fails on the merged tree.
+=== BASE COMPARISON RUNS: base agents @ 163b844039a020adfa467a33525ec246e417b085, clone /home/gate/base/codetracer-vscode-extension (owned by gate)
+Same runner, user, dev shell and environment as the merged run. 'install' is the prerequisite of the others.
+started: 2026-12-11T19:06:22Z
+
+=== STEP: install
+command: /opt/gate/nixdev.sh --command just install
+as: gate (uid 30033) via: runuser -u gate -- env -i … timeout --kill-after=30 900 bash -lc 'source ~/gate-env.sh && cd /home/gate/base/codetracer-vscode-extension && <command>'
+HEAD: 163b844039a020adfa467a33525ec246e417b085  tree: ad21be61fa87c3e536f76b2b27e23c9d81c6ab3b
+start: 2026-12-11T19:06:22Z
+--- output
+warning: not writing modified lock file of flake 'git+file:///home/gate/base/codetracer-vscode-extension':
+• Updated input 'flake-utils':
+    'github:numtide/flake-utils/11707dc2f618dd54ca8739b309ec4fc024de578b?narHash=sha256-l0KFg5HjrsfsO/JpG%2Br7fRrqm12kzFHyUHqHCVpMMbI%3D' (2024-11-13)
+  → 'git+https://github.com/numtide/flake-utils?ref=refs/heads/main&rev=11707dc2f618dd54ca8739b309ec4fc024de578b&shallow=1' (2024-11-13)
+• Updated input 'flake-utils/systems':
+    'github:nix-systems/default/da67096a3b9bf56a91d16901293e51ba5b49a27e?narHash=sha256-Vy1rq5AaRuLzOxct8nz4T6wlgyUR7zLU309k9mBC768%3D' (2023-04-09)
+  → 'git+https://github.com/nix-systems/default?ref=refs/heads/main&rev=da67096a3b9bf56a91d16901293e51ba5b49a27e&shallow=1' (2023-04-09)
+• Updated input 'nixpkgs':
+    'github:NixOS/nixpkgs/fdc7b8f7b30fdbedec91b71ed82f36e1637483ed?narHash=sha256-a%2B%2BtZ1RQsDb1I0NHrFwdGuRlR5TORvCEUksM459wKUA%3D' (2026-03-23)
+  → 'git+https://github.com/NixOS/nixpkgs?ref=refs/heads/master&rev=fdc7b8f7b30fdbedec91b71ed82f36e1637483ed&shallow=1' (2026-03-23)
+evaluation warning: The xorg package set has been deprecated, 'xorg.libX11' has been renamed to 'libx11'
+evaluation warning: The xorg package set has been deprecated, 'xorg.xorgserver' has been renamed to 'xorg-server'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libXcomposite' has been renamed to 'libxcomposite'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libXdamage' has been renamed to 'libxdamage'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libXext' has been renamed to 'libxext'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libXfixes' has been renamed to 'libxfixes'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libXrandr' has been renamed to 'libxrandr'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libX11' has been renamed to 'libx11'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libXcomposite' has been renamed to 'libxcomposite'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libXdamage' has been renamed to 'libxdamage'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libXext' has been renamed to 'libxext'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libXfixes' has been renamed to 'libxfixes'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libXrandr' has been renamed to 'libxrandr'
+CodeTracer Extension Dev Shell: Node v22.22.1
+npm ci
+npm warn deprecated inflight@1.0.6: This module is not supported, and leaks memory. Do not use it. Check out lru-cache if you want a good and tested way to coalesce async requests by a key value, which is much more comprehensive and powerful.
+npm warn deprecated whatwg-encoding@3.1.1: Use @exodus/bytes instead for a more spec-conformant and faster implementation
+npm warn deprecated glob@7.2.3: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
+npm warn deprecated glob@8.1.0: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
+npm warn deprecated wrench@1.3.9: wrench.js is deprecated! You should check out fs-extra (https://github.com/jprichardson/node-fs-extra) for any operations you were using wrench for. Thanks for all the usage over the years.
+npm warn deprecated glob@10.5.0: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
+
+added 834 packages, and audited 835 packages in 8s
+
+186 packages are looking for funding
+  run `npm fund` for details
+
+63 vulnerabilities (1 low, 30 moderate, 27 high, 5 critical)
+
+To address issues that do not require attention, run:
+  npm audit fix
+
+To address all issues possible (including breaking changes), run:
+  npm audit fix --force
+
+Some issues need review, and may require choosing
+a different dependency.
+
+Run `npm audit` for details.
+--- end
+exit: 0  duration: 17s  end: 2026-12-11T19:06:39Z  [install]
+
+=== STEP: test-wdio-smoke
+command: /opt/gate/nixdev.sh --command just test-wdio-smoke
+as: gate (uid 30033) via: runuser -u gate -- env -i … timeout --kill-after=30 1800 bash -lc 'source ~/gate-env.sh && cd /home/gate/base/codetracer-vscode-extension && <command>'
+HEAD: 163b844039a020adfa467a33525ec246e417b085  tree: ad21be61fa87c3e536f76b2b27e23c9d81c6ab3b
+start: 2026-12-11T19:06:39Z
+--- output
+warning: not writing modified lock file of flake 'git+file:///home/gate/base/codetracer-vscode-extension':
+• Updated input 'flake-utils':
+    'github:numtide/flake-utils/11707dc2f618dd54ca8739b309ec4fc024de578b?narHash=sha256-l0KFg5HjrsfsO/JpG%2Br7fRrqm12kzFHyUHqHCVpMMbI%3D' (2024-11-13)
+  → 'git+https://github.com/numtide/flake-utils?ref=refs/heads/main&rev=11707dc2f618dd54ca8739b309ec4fc024de578b&shallow=1' (2024-11-13)
+• Updated input 'flake-utils/systems':
+    'github:nix-systems/default/da67096a3b9bf56a91d16901293e51ba5b49a27e?narHash=sha256-Vy1rq5AaRuLzOxct8nz4T6wlgyUR7zLU309k9mBC768%3D' (2023-04-09)
+  → 'git+https://github.com/nix-systems/default?ref=refs/heads/main&rev=da67096a3b9bf56a91d16901293e51ba5b49a27e&shallow=1' (2023-04-09)
+• Updated input 'nixpkgs':
+    'github:NixOS/nixpkgs/fdc7b8f7b30fdbedec91b71ed82f36e1637483ed?narHash=sha256-a%2B%2BtZ1RQsDb1I0NHrFwdGuRlR5TORvCEUksM459wKUA%3D' (2026-03-23)
+  → 'git+https://github.com/NixOS/nixpkgs?ref=refs/heads/master&rev=fdc7b8f7b30fdbedec91b71ed82f36e1637483ed&shallow=1' (2026-03-23)
+evaluation warning: The xorg package set has been deprecated, 'xorg.libX11' has been renamed to 'libx11'
+evaluation warning: The xorg package set has been deprecated, 'xorg.xorgserver' has been renamed to 'xorg-server'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libXcomposite' has been renamed to 'libxcomposite'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libXdamage' has been renamed to 'libxdamage'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libXext' has been renamed to 'libxext'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libXfixes' has been renamed to 'libxfixes'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libXrandr' has been renamed to 'libxrandr'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libX11' has been renamed to 'libx11'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libXcomposite' has been renamed to 'libxcomposite'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libXdamage' has been renamed to 'libxdamage'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libXext' has been renamed to 'libxext'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libXfixes' has been renamed to 'libxfixes'
+evaluation warning: The xorg package set has been deprecated, 'xorg.libXrandr' has been renamed to 'libxrandr'
+CodeTracer Extension Dev Shell: Node v22.22.1
+just _xvfb-run "npx wdio run wdio.conf.ts --spec test/wdio/specs/hello-vscode.e2e.ts"
+_xvfb-run: font 'sans' -> /usr/share/fonts/opentype/inter/Inter-Regular.otf
+_xvfb-run: font 'monospace' -> /usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf
+Using VS Code Insiders binary: /nix/store/wfw717jma8kaqgb50pmc5nml9d236khr-vscode-insiders-latest/bin/code-insiders
+[wdio-cache] versions.txt populated: insiders=1.151.0-insider/150
+2026-12-11T19:07:00.789Z INFO @wdio/cli:launcher: Run onPrepare hook
+Starting WebdriverIO CodeTracer Extension Tests...
+[M7] Value Origin fixtures NOT synced — set CT_REPO to a codetracer checkout containing src/db-backend/tests/fixtures/origin/ (or place a sibling codetracer/ checkout next to this repo). M7 specs that need fixtures will SKIP with this reason.
+Compiling CodeTracer extension (TypeScript only)...
+
+> ct-vscode@0.0.1 compile:ts
+> tsc -p ./
+
+WARNING: media/ct_vscode.js not found — Nim backend will not be available
+2026-12-11T19:07:04.518Z INFO wdio-vscode-service/launcher: Skipping download, bundle for VSCode v1.151.0-insider already exists
+
+Execution of 1 workers started at 2026-12-11T19:07:04.519Z
+
+2026-12-11T19:07:04.521Z INFO @wdio/cli:launcher: Run onWorkerStart hook
+Starting worker 0-0 for CodeTracer extension testing
+2026-12-11T19:07:04.521Z INFO @wdio/xvfb: XvfbManager.init() called
+2026-12-11T19:07:04.521Z INFO @wdio/xvfb: Xvfb not needed on current platform
+2026-12-11T19:07:04.522Z INFO @wdio/local-runner: Start worker 0-0 with arg: run wdio.conf.ts --spec test/wdio/specs/hello-vscode.e2e.ts
+2026-12-11T19:07:04.529Z INFO @wdio/xvfb:ProcessFactory: xvfb-run found in PATH
+2026-12-11T19:07:04.529Z INFO @wdio/xvfb:ProcessFactory: ProcessFactory: shouldRun=false, isAvailable=true
+2026-12-11T19:07:04.529Z INFO @wdio/xvfb:ProcessFactory: Creating worker process with regular fork
+[0-0] 2026-12-11T19:07:05.519Z INFO @wdio/local-runner: Run worker command: run
+[0-0] Using VS Code Insiders binary: /nix/store/wfw717jma8kaqgb50pmc5nml9d236khr-vscode-insiders-latest/bin/code-insiders
+[0-0] [wdio-cache] versions.txt already populated: insiders=1.151.0-insider/150
+[0-0] CodeTracer Extension Test Session Started
+[0-0] 2026-12-11T19:07:06.179Z INFO wdio-vscode-service: Start VSCode proxy server on port 40445
+[0-0] 2026-12-11T19:07:06.179Z INFO wdio-vscode-service: Setting up VSCode directory at /tmp/wdio-vscode-ct/run-10363-1797016020207-ct4vnd0a8jl/settings/User
+[0-0] 2026-12-11T19:07:06.182Z INFO wdio-vscode-service: Start VSCode: /home/gate/base/codetracer-vscode-extension/node_modules/wdio-vscode-service/dist/chromium/index.js --no-sandbox --disable-updates --skip-welcome --skip-release-notes --disable-workspace-trust --disable-extensions --extension-development-path=/home/gate/base/codetracer-vscode-extension --extension-tests-path=/home/gate/base/codetracer-vscode-extension/node_modules/wdio-vscode-service/dist/proxy/cjs/entry.js --user-data-dir=/tmp/wdio-vscode-ct/run-10363-1797016020207-ct4vnd0a8jl/settings --extensions-dir=/tmp/wdio-vscode-ct/run-10363-1797016020207-ct4vnd0a8jl/extensions --vscode-binary-path=/nix/store/wfw717jma8kaqgb50pmc5nml9d236khr-vscode-insiders-latest/bin/code-insiders --folder-uri=file:/home/gate/base/codetracer-vscode-extension/test/wdio/projects/stylus-test --verbose --log-extension-host-communication --disable-telemetry --disable-extensions=false --enable-proposed-api=metacraft-labs.ct-vscode --no-zygote --disable-dev-shm-usage --disable-gpu --disable-gpu-compositing --logs-path=/home/gate/base/codetracer-vscode-extension/test/wdio/diagnostics/vscode-logs
+[0-0] RUNNING in chrome(150) - file:///test/wdio/specs/hello-vscode.e2e.ts
+[0-0] 2026-12-11T19:07:06.345Z INFO webdriver: Initiate new session using the WebDriver protocol
+[0-0] 2026-12-11T19:07:06.592Z INFO chromedriver: Starting ChromeDriver 138.0.7204.94 (5450257488848fa5bab09dea663ce77edfb17672-refs/branch-heads/7204_50@{#10}) on port 45853
+[0-0] 2026-12-11T19:07:06.593Z INFO chromedriver: Remote connections are allowed by an allowlist (0.0.0.0).
+[0-0] 2026-12-11T19:07:06.593Z INFO chromedriver: Please see https://chromedriver.chromium.org/security-considerations for suggestions on keeping ChromeDriver safe.
+[0-0] 2026-12-11T19:07:06.593Z INFO chromedriver: ChromeDriver was started successfully on port 45853.
+[0-0] 2026-12-11T19:07:06.594Z INFO @wdio/utils: Started Chromedriver v150 with params --port=45853 --binary=/nix/store/hh8ykw53jaid008n4yqhbfwzl9pdzra3-chromedriver-138.0.7204.94/bin/chromedriver --allowed-origins=* --allowed-ips=0.0.0.0 in 47ms on port 45853
+[0-0] 2026-12-11T19:07:06.597Z INFO webdriver: [POST] http://localhost:45853/session
+[0-0] 2026-12-11T19:07:06.593Z WARN chromedriver: [1797016026.573][SEVERE]: CreatePlatformSocket() failed: Address family not supported by protocol (97)
+[0-0] 2026-12-11T19:07:06.683Z WARN webdriver: WebDriverError: Could not parse response body: "upstream request failed" when running "http://localhost:45853/session" with method "POST"
+[0-0] 2026-12-11T19:07:06.684Z INFO webdriver: Retrying 1/3
+[0-0] 2026-12-11T19:07:06.684Z INFO webdriver: [POST] http://localhost:45853/session
+[0-0] 2026-12-11T19:07:07.236Z WARN webdriver: WebDriverError: Could not parse response body: "upstream request failed" when running "http://localhost:45853/session" with method "POST"
+[0-0] 2026-12-11T19:07:07.236Z INFO webdriver: Retrying 2/3
+[0-0] 2026-12-11T19:07:07.236Z INFO webdriver: [POST] http://localhost:45853/session
+[0-0] 2026-12-11T19:07:08.492Z WARN webdriver: WebDriverError: Could not parse response body: "upstream request failed" when running "http://localhost:45853/session" with method "POST"
+[0-0] 2026-12-11T19:07:08.492Z INFO webdriver: Retrying 3/3
+[0-0] 2026-12-11T19:07:08.492Z INFO webdriver: [POST] http://localhost:45853/session
+[0-0] 2026-12-11T19:07:08.736Z ERROR webdriver: WebDriverError: Could not parse response body: "upstream request failed" when running "http://localhost:45853/session" with method "POST"
+[0-0] 2026-12-11T19:07:08.737Z ERROR webdriver: Error: WebDriverError: Could not parse response body: "upstream request failed" when running "http://localhost:45853/session" with method "POST"
+[0-0]     at FetchRequest._libRequest (file:///home/gate/base/codetracer-vscode-extension/node_modules/webdriver/build/node.js:1947:13)
+[0-0]     at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+[0-0]     at async FetchRequest._request (file:///home/gate/base/codetracer-vscode-extension/node_modules/webdriver/build/node.js:1973:20)
+[0-0]     at async startWebDriverSession (file:///home/gate/base/codetracer-vscode-extension/node_modules/webdriver/build/node.js:1110:16)
+[0-0]     at async _WebDriver.newSession (file:///home/gate/base/codetracer-vscode-extension/node_modules/webdriver/build/node.js:1532:41)
+[0-0]     at async remote (/home/gate/base/codetracer-vscode-extension/node_modules/webdriverio/build/node.js:9848:20)
+[0-0]     at async Runner._startSession (file:///home/gate/base/codetracer-vscode-extension/node_modules/@wdio/runner/build/index.js:828:23)
+[0-0]     at async Runner._initSession (file:///home/gate/base/codetracer-vscode-extension/node_modules/@wdio/runner/build/index.js:802:22)
+[0-0]     at async Runner.run (file:///home/gate/base/codetracer-vscode-extension/node_modules/@wdio/runner/build/index.js:704:16)
+[0-0] 2026-12-11T19:07:08.737Z ERROR @wdio/runner: Error: WebDriverError: Could not parse response body: "upstream request failed" when running "http://localhost:45853/session" with method "POST"
+[0-0]     at startWebDriverSession (file:///home/gate/base/codetracer-vscode-extension/node_modules/webdriver/build/node.js:1114:11)
+[0-0]     at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+[0-0]     at async _WebDriver.newSession (file:///home/gate/base/codetracer-vscode-extension/node_modules/webdriver/build/node.js:1532:41)
+[0-0]     at async remote (/home/gate/base/codetracer-vscode-extension/node_modules/webdriverio/build/node.js:9848:20)
+[0-0]     at async Runner._startSession (file:///home/gate/base/codetracer-vscode-extension/node_modules/@wdio/runner/build/index.js:828:23)
+[0-0]     at async Runner._initSession (file:///home/gate/base/codetracer-vscode-extension/node_modules/@wdio/runner/build/index.js:802:22)
+[0-0]     at async Runner.run (file:///home/gate/base/codetracer-vscode-extension/node_modules/@wdio/runner/build/index.js:704:16)
+[0-0] FAILED in chrome(150) - file:///test/wdio/specs/hello-vscode.e2e.ts (1 retries)
+2026-12-11T19:07:08.871Z INFO @wdio/cli:launcher: Run onWorkerEnd hook
+
+ "spec" Reporter:
+------------------------------------------------------------------
+[chrome 150 (unknown) #0-0] Running: chrome (v150) on (unknown)
+[chrome 150 (unknown) #0-0]
+[chrome 150 (unknown) #0-0] ✖ Failed to create a session:
+[chrome 150 (unknown) #0-0] WebDriverError: Could not parse response body: "upstream request failed" when running "http://localhost:45853/session" with method "POST"
+[chrome 150 (unknown) #0-0]
+
+
+Spec Files:	 0 passed, 1 failed, 1 total (100% completed) in 00:00:04  
+
+2026-12-11T19:07:08.873Z INFO @wdio/local-runner: Shutting down spawned worker
+2026-12-11T19:07:09.124Z INFO @wdio/local-runner: Waiting for 0 to shut down gracefully
+2026-12-11T19:07:09.124Z INFO @wdio/local-runner: shutting down
+2026-12-11T19:07:09.124Z INFO @wdio/cli:launcher: Run onComplete hook
+WebdriverIO CodeTracer Extension Tests Completed
+Tests failed. Check the logs above for details.
+error: Recipe `_xvfb-run` failed with exit code 1
+error: Recipe `test-wdio-smoke` failed on line 254 with exit code 1
+--- end
+exit: 1  duration: 30s  end: 2026-12-11T19:07:09Z  [test-wdio-smoke]
+
+=== STEP: test-stylus-fixture
+command: /opt/gate/nixdev.sh --command just test-stylus-fixture
+as: gate (uid 30033) via: runuser -u gate -- env -i … timeout --kill-after=30 600 bash -lc 'source ~/gate-env.sh && cd /home/gate/base/codetracer-vscode-extension && <command>'
+HEAD: 163b844039a020adfa467a33525ec246e417b085  tree: ad21be61fa87c3e536f76b2b27e23c9d81c6ab3b
+start: 2026-12-11T19:07:09Z
+--- output
+warning: not writing modified lock file of flake 'git+file:///home/gate/base/codetracer-vscode-extension':
+• Updated input 'flake-utils':
+    'github:numtide/flake-utils/11707dc2f618dd54ca8739b309ec4fc024de578b?narHash=sha256-l0KFg5HjrsfsO/JpG%2Br7fRrqm12kzFHyUHqHCVpMMbI%3D' (2024-11-13)
+  → 'git+https://github.com/numtide/flake-utils?ref=refs/heads/main&rev=11707dc2f618dd54ca8739b309ec4fc024de578b&shallow=1' (2024-11-13)
+• Updated input 'flake-utils/systems':
+    'github:nix-systems/default/da67096a3b9bf56a91d16901293e51ba5b49a27e?narHash=sha256-Vy1rq5AaRuLzOxct8nz4T6wlgyUR7zLU309k9mBC768%3D' (2023-04-09)
+  → 'git+https://github.com/nix-systems/default?ref=refs/heads/main&rev=da67096a3b9bf56a91d16901293e51ba5b49a27e&shallow=1' (2023-04-09)
+• Updated input 'nixpkgs':
+    'github:NixOS/nixpkgs/fdc7b8f7b30fdbedec91b71ed82f36e1637483ed?narHash=sha256-a%2B%2BtZ1RQsDb1I0NHrFwdGuRlR5TORvCEUksM459wKUA%3D' (2026-03-23)
+  → 'git+https://github.com/NixOS/nixpkgs?ref=refs/heads/master&rev=fdc7b8f7b30fdbedec91b71ed82f36e1637483ed&shallow=1' (2026-03-23)
+CodeTracer Extension Dev Shell: Node v22.22.1
+bash scripts/test-stylus-fixture.sh
+scripts/test-stylus-fixture.sh: line 7: cd: /home/gate/base/codetracer-vscode-extension/../codetracer: No such file or directory
+error: Recipe `test-stylus-fixture` failed on line 284 with exit code 1
+--- end
+exit: 1  duration: 5s  end: 2026-12-11T19:07:14Z  [test-stylus-fixture]
+
+=== STEP: test-wdio
+command: /opt/gate/nixdev.sh --command just test-wdio
+as: gate (uid 30033) via: runuser -u gate -- env -i … timeout --kill-after=30 900 bash -lc 'source ~/gate-env.sh && cd /home/gate/base/codetracer-vscode-extension && <command>'
+HEAD: 163b844039a020adfa467a33525ec246e417b085  tree: ad21be61fa87c3e536f76b2b27e23c9d81c6ab3b
+start: 2026-12-11T19:07:14Z
+--- output
+warning: not writing modified lock file of flake 'git+file:///home/gate/base/codetracer-vscode-extension':
+• Updated input 'flake-utils':
+    'github:numtide/flake-utils/11707dc2f618dd54ca8739b309ec4fc024de578b?narHash=sha256-l0KFg5HjrsfsO/JpG%2Br7fRrqm12kzFHyUHqHCVpMMbI%3D' (2024-11-13)
+  → 'git+https://github.com/numtide/flake-utils?ref=refs/heads/main&rev=11707dc2f618dd54ca8739b309ec4fc024de578b&shallow=1' (2024-11-13)
+• Updated input 'flake-utils/systems':
+    'github:nix-systems/default/da67096a3b9bf56a91d16901293e51ba5b49a27e?narHash=sha256-Vy1rq5AaRuLzOxct8nz4T6wlgyUR7zLU309k9mBC768%3D' (2023-04-09)
+  → 'git+https://github.com/nix-systems/default?ref=refs/heads/main&rev=da67096a3b9bf56a91d16901293e51ba5b49a27e&shallow=1' (2023-04-09)
+• Updated input 'nixpkgs':
+    'github:NixOS/nixpkgs/fdc7b8f7b30fdbedec91b71ed82f36e1637483ed?narHash=sha256-a%2B%2BtZ1RQsDb1I0NHrFwdGuRlR5TORvCEUksM459wKUA%3D' (2026-03-23)
+  → 'git+https://github.com/NixOS/nixpkgs?ref=refs/heads/master&rev=fdc7b8f7b30fdbedec91b71ed82f36e1637483ed&shallow=1' (2026-03-23)
+CodeTracer Extension Dev Shell: Node v22.22.1
+scripts/prepare-wdio-fixtures.sh all
+FAIL: CodeTracer repo not found. Set CODETRACER_PATH, CODETRACER_DIR, or CODETRACER_ROOT.
+error: Recipe `prepare-wdio-fixtures` failed on line 265 with exit code 1
+--- end
+exit: 1  duration: 4s  end: 2026-12-11T19:07:18Z  [test-wdio]
+
+=== SUMMARY: merged tree a2310671959f9545e6ea3c1a7e2d2f43b57b8bb9 (HEAD 980a6213882c92564912923e69cd2d2cbf422546)
+STEP                               EXIT   DURATION  RESULT
+install                            0      59s       PASS
+lint                               0      7s        PASS
+compile-ts                         0      8s        PASS
+compile-wdio                       0      7s        PASS
+test-wdio-helpers                  0      8s        PASS
+test-record-test-traces            0      6s        PASS
+test-scenarios-sibling-pin         0      5s        PASS
+restore-ct_vscode                  0      0s        PASS
+test-wdio-smoke                    1      28s       FAIL with the session's proxy variables set (environmental, identical at base); see test-wdio-smoke-noproxy
+test-vscode                        0      10s       PASS
+test-vscode-control                0      9s        PASS
+test-dev-shell                     0      35s       PASS
+test-prepare-wdio-codetracer-bin   0      8s        PASS
+pre-commit                         0      10s       PASS
+test-stylus-fixture                1      4s        NOT RUN (blocked in this VM; attempt recorded, exit 1)
+test-wdio                          1      4s        NOT RUN (blocked in this VM; attempt recorded, exit 1)
+test-wdio-smoke-noproxy            0      20s       PASS = test-wdio-smoke, recorded as run with the proxy variables unset
+notes:
+- test-wdio-smoke is recorded as run with the proxy variables unset (test-wdio-smoke-noproxy: exit 0, 5 passing,
+  1 skipped). Its first run, with the session's proxy variables set, failed before any test ran, identically at base
+  (see BASE COMPARISON). The skipped case, 'opens a panel whose webview loads vscode_panel.js alone, and mounts it',
+  calls this.skip() when media/vscode_panel.js is absent, i.e. without a `just build` against codetracer (CI's
+  wdio-smoke job skips it the same way); the run that requires it (CT_EXPECT_PANEL_BUNDLE=1) is wdio-integration's
+  and did not run (NOT RUN 17 below). It does not depend on root.
+- test-wdio-helpers: 80 tests, 80 pass, 0 fail, 0 skipped, 0 cancelled. They include both inputs' new tests
+  (event-log.test.ts, the assertEventsPopulated cases in language-smoke-helpers.test.ts, language-smoke-suite.test.ts,
+  flow-at-stop.test.ts), run together on the merged tree.
+- test-vscode: 45 passing. test-vscode-control: the always-throwing control failed the run and was named (PASSED).
+- lint: 0 errors, 1 warning (src/test/extension.test.ts:63, an unused eslint-disable directive; not touched by the batch).
+- pre-commit: check-added-large-files Passed over the batch's 4 added files. ban-added-ct-recordings printed
+  '(no files to check)': its files pattern \.ct($|/) matches none of the merged tree's paths (0), so no recording is
+  added; that is the hook's whole check, not a bypass.
+- No test skipped because of root or non-root: every step ran as the unprivileged user gate.
+
+=== ADDED FILES (F2)
+The hooks ran on the staged merge result, not on an empty index: in the gate checkout HEAD was soft-reset to the base
+163b844 so that the index, still the merged tree a2310671959f9545e6ea3c1a7e2d2f43b57b8bb9, stages the batch's changes against the
+base (4 added: test/wdio/helpers/event-log.ts, event-log.test.ts, flow-fixtures.ts, language-smoke-suite.test.ts;
+4 modified: .agents/codebase-insights.txt, flow-at-stop.test.ts, language-smoke-helpers.test.ts, language-smoke-helpers.ts);
+then `pre-commit run --all-files`; then HEAD was restored to 980a6213882c92564912923e69cd2d2cbf422546. The largest added file is 18237 bytes.
+Both hooks also pass on the two committed .land files (staged, `pre-commit run --files`).
+
+=== CI MATRIX (F1): every leg .github/workflows/ci.yml defines
+The workflow has four jobs and no strategy.matrix; each job is one leg. (It triggers on push/PR to dev and
+main; no other workflow file exists. There is no linux-arm64, macOS, ci-reprobuild or cross-repo-tests leg
+in this repository.)
+  build             [self-hosted, linux, x64]    RUN      its steps ran here, in the repo's nix dev shell as the
+                                                          unprivileged user (install, lint, compile-ts, compile-wdio,
+                                                          test-wdio-helpers, test-record-test-traces,
+                                                          test-scenarios-sibling-pin); setup-dev-env/dev-exec are
+                                                          replaced by `nix develop` of the same flake (overrides, rule 8)
+  windows-build     [self-hosted, windows, x64]  NOT RUN  no Windows host in this VM (steps: npm ci via just install,
+                                                          just lint, npm run compile:ts, npm run compile:wdio,
+                                                          `if not exist out\extension.js exit 1`)
+  wdio-smoke        [self-hosted, linux, x64]    RUN      install, compile-ts, compile-wdio, restore-ct_vscode,
+                                                          test-wdio-smoke, test-vscode, test-vscode-control
+  wdio-integration  [self-hosted, linux, x64]    NOT RUN  needs, per its steps: the siblings codetracer,
+                                                          codetracer-native-backend (private, not attached to this
+                                                          session), codetracer-ruby-recorder and
+                                                          codetracer-python-recorder (setup-dev-env siblings);
+                                                          the `repro` CLI (setup-reprobuild) and `repro develop` of
+                                                          DemoVideoScript and DemoVideoScript-WebDriverIO at the test
+                                                          lock's pins; nix builds of codetracer, db-backend,
+                                                          ct-native-replay and the Ruby recorder (the org's Attic
+                                                          caches are unreachable, so from source); rr recording; then
+                                                          `just build` against the codetracer sibling,
+                                                          test-wdio-smoke with CT_EXPECT_PANEL_BUNDLE=1,
+                                                          prepare-wdio-blockchain-fixtures,
+                                                          prepare-wdio-value-origin-fixtures, test-wdio-smoke-langs,
+                                                          test-wdio-deep, test-wdio-value-origin, scenario-build,
+                                                          scenario-lint and scenario-lane. None of it fits this VM
+                                                          (no private sibling, no repro, 3 h budget).
+
+=== NOT RUN: the 25 steps the repository's gate defines that did not run in this VM
+Each with its exact command (CI's own `dev-exec` enters the repository's nix dev env, as nixdev.sh does here) and the
+reason. The fleet lander runs them before landing (manager ruling 2026-12-11).
+'just test' recipe (justfile 'test'):
+ 1. just test-stylus-fixture   (= bash scripts/test-stylus-fixture.sh, in the dev shell)
+    needs the codetracer sibling (CODETRACER_DIR, default ../codetracer) and the `repro` CLI, to run
+    `cargo test --test stylus_fixture_rebuild -- --ignored --nocapture rebuild_stylus_ctfs_fixture` in codetracer's
+    src/db-backend inside codetracer's own dev env (`repro exec`). Neither is provisioned here (CI installs repro only
+    in wdio-integration, via setup-reprobuild). The attempt above stops at the missing sibling, identically at base.
+ 2. just test-wdio             (= just prepare-wdio-fixtures (scripts/prepare-wdio-fixtures.sh all), then
+                                just _xvfb-run "npx wdio run wdio.conf.ts")
+    needs codetracer built (ct, db-backend), codetracer-native-backend (private, not attached to this session), the
+    Ruby/Python/JS recorders, the blockchain fixture toolchains and the value-origin traces; by design a missing
+    prerequisite is fatal. The attempt above stops at the missing codetracer, identically at base.
+windows-build job (.github/workflows/ci.yml lines 64-104, runs-on [self-hosted, windows, x64], after actions/setup-node
+node-version 20 and extractions/setup-just) -- reason for all five: no Windows host in this VM:
+ 3. just install                              (ci.yml 90-91)
+ 4. just lint                                 (ci.yml 93-94)
+ 5. npm run compile:ts                        (ci.yml 96-97)
+ 6. npm run compile:wdio                      (ci.yml 99-100)
+ 7. if not exist out\extension.js exit 1      (ci.yml 102-104, shell: cmd)
+wdio-integration job (ci.yml lines 172-509, runs-on [self-hosted, linux, x64], env CODETRACER_RR_SOFT_MODE=1, after
+setup-dev-env with siblings codetracer, codetracer-native-backend, codetracer-ruby-recorder,
+codetracer-python-recorder and setup-reprobuild) -- reason for all eighteen: they need those siblings
+(codetracer-native-backend is private and not attached to this session), the `repro` CLI, Nix builds of codetracer and
+the recorders (the org's caches are unreachable here, so from source), rr, and the outputs of the steps before them:
+ 8. (working-directory test/scenarios/siblings)
+    siblings_root="$(cd "$GITHUB_WORKSPACE/.." && pwd)"; repro develop --all --only=DemoVideoScript,DemoVideoScript-WebDriverIO --reset --into="$siblings_root"   (ci.yml 229-234)
+ 9. cd ../codetracer && nix build -L ".?submodules=1#codetracer" && nix build -L ".?submodules=1#db-backend" -o result-db-backend   (ci.yml 236-245)
+10. cd ../codetracer-native-backend && nix build -L ".?submodules=1#codetracer-rr-support" -o result-native-replay
+    (or, in ../codetracer-rr-backend, -o result-rr-support)   (ci.yml 251-264)
+11. cd ../codetracer-ruby-recorder && nix build -L ".#codetracer-ruby-recorder" -o result-ruby-recorder   (ci.yml 266-273)
+12. the "Set up Python recorder" block: in ../codetracer-python-recorder, nix develop . --accept-flake-config -c bash -c
+    'python3.12 -m venv <ws>/.python-recorder-venv && <venv>/bin/pip install ./codetracer-python-recorder', then the
+    import check of codetracer_python_recorder   (ci.yml 280-297)
+13. the "Configure ct binary path for WDIO tests" block: .ct-bin/ symlinks to ct, db-backend, ct-native-replay and
+    codetracer-ruby-recorder, and test/wdio/projects/stylus-test/.vscode/settings.json   (ci.yml 318-386)
+14. cd ../codetracer-native-backend && nix develop ".?submodules=1" --accept-flake-config -c bash -c "cd '$GITHUB_WORKSPACE' && just record-test-traces"   (ci.yml 393-399)
+15. the "Symlink replay tools (rr, dlv, gdb)" block: rr, dlv, gdb from ../codetracer-native-backend/target/debug into .ct-bin   (ci.yml 405-438)
+16. dev-exec just build   (ci.yml 444-445)
+17. CT_EXPECT_PANEL_BUNDLE=1 dev-exec just test-wdio-smoke   (ci.yml 447-450)
+18. dev-exec just prepare-wdio-blockchain-fixtures   (ci.yml 452-453)
+19. dev-exec just prepare-wdio-value-origin-fixtures   (ci.yml 455-456)
+20. dev-exec just test-wdio-smoke-langs   (ci.yml 458-459)
+21. dev-exec just test-wdio-deep   (ci.yml 461-462)
+22. dev-exec just test-wdio-value-origin   (ci.yml 464-465)
+23. (cd ../codetracer && nix develop ".?submodules=1" --accept-flake-config --command just scenario-build stage) &&
+    nix develop "../codetracer?submodules=1" --accept-flake-config --command just scenario-build   (ci.yml 479-482)
+24. dev-exec just scenario-lint   (ci.yml 484-485)
+25. CT_BIN=$GITHUB_WORKSPACE/.ct-bin/ct CODETRACER_RR_WORKER_PATH=$GITHUB_WORKSPACE/.ct-bin/ct-native-replay dev-exec just scenario-lane   (ci.yml 487-491)
+
+=== RECORD (manager rulings, 2026-12-11)
+1. The resolution of the .agents/codebase-insights.txt conflict (all three notes kept, input 1's first) is recorded
+   for the lander, who confirms it at landing. The record is in the body of merge 980a6213882c92564912923e69cd2d2cbf422546.
+2. Gate logs over 1 MB are not committed. The full raw log, unsplit (the runner's merged-tree log and the base-comparison
+   section, exactly the text above this summary with the test-wdio-smoke-noproxy section inlined), is stored outside
+   the repository: /opt/gate/gate-1.raw.log (copy: /tmp/claude-0/s/767132154223/scratchpad/gate-1.raw.log),
+   1062199 bytes, sha256 8cd0388864e1fe7180b240100c0eb23943b5b3891ded4ca38d8b3b251ca39d27.
+   Committed instead: this file and .land/gate-1.test-wdio-smoke-noproxy.log, each under the 1024 KB hook limit.
+3. test-wdio-smoke is recorded as run with the proxy variables unset: nix develop (nixdev.sh) --command env -u HTTPS_PROXY
+   -u https_proxy -u npm_config_https_proxy -u npm_config_proxy just test-wdio-smoke; exit 0, 20 s, 5 passing,
+   1 skipped. The WDIO NO_PROXY fix is a separate issue for the manager.
+4. Each of the 25 steps this VM cannot run is listed under NOT RUN with its reason and exact command; the fleet lander
+   runs them before landing.
+
+=== STEP COUNT
+defined: 40 = 17 distinct Linux steps (CI build and wdio-smoke jobs, the 'just test' recipe, the 2 pre-commit hooks)
+             + 5 (windows-build) + 18 (wdio-integration, beyond the steps it shares)
+ran:     15 = install, lint, compile-ts, compile-wdio, test-wdio-helpers, test-record-test-traces,
+             test-scenarios-sibling-pin, restore-ct_vscode, test-wdio-smoke (run with the proxy variables unset),
+             test-vscode, test-vscode-control, test-dev-shell, test-prepare-wdio-codetracer-bin,
+             check-added-large-files, ban-added-ct-recordings. All 15 pass on the merged tree.
+not run: 25 = NOT RUN 1-25 above.
+
+=== RESULT: GATE-INVALID: 15 of the 40 steps the gate defines ran, all passing on tree a2310671959f9545e6ea3c1a7e2d2f43b57b8bb9; 25 could not run in this VM. Not a pass.
+closing sections rewritten: 2026-12-11T19:54:23Z (they supersede those of the first gate-log commit c7923dfc6c9ca274174cc986c66162e464545bc3)
