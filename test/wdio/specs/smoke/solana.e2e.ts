@@ -5,23 +5,37 @@ import { defineLanguageSmokeTests } from '../../helpers/language-smoke-helpers'
 //   - Computes arithmetic on u64 values (add, multiply, add)
 //   - Emits a log message with the result via solana_msg::msg!
 //
-// The recording starts in the SBF entrypoint the `entrypoint!` macro
-// generates, whose source is solana-program-entrypoint's own src/lib.rs;
-// process_instruction is reached through the call trace, as in CodeTracer's
-// desktop scenario languages/solana-opens-at-entry. At its entry only the
-// parameters are bound: the release SBF build's debug info binds sum_val
-// from line 28 on, four step-overs in (the step test takes one,
-// extraStepsForLocals the other three; the release build's line order is
-// 26, 25, 27, 28).
+// Where the replay starts. A correct recording (codetracer-solana-recorder
+// b7cade8 or later) opens in the SBF entrypoint the `entrypoint!` macro
+// generates, in solana-program-entrypoint's own src/lib.rs, and spends ~176
+// steps deserialising the accounts before process_instruction is entered.
+// The suite therefore jumps to process_instruction through the call trace's
+// search first, as codetracer's desktop scenario does
+// (src/tests/scenarios/languages/solana-opens-at-entry.yaml), and checks the
+// editor, the locals and the event log from there.
+//
+// The steps of process_instruction in that recording, from its entry (the
+// SBF build is optimised, so the lines are not in source order):
+//   entry  solana_flow_test.rs:20   the jump lands here
+//   +1     solana_flow_test.rs:26   the step-over test
+//   +2     solana_flow_test.rs:25
+//   +3     solana_flow_test.rs:27
+//   +4     solana_flow_test.rs:28   sum_val = 42 is bound
+// hence the three extra step-overs before the locals check. The event log's
+// `result: 94` is written later, by sol_log; the event-log test reads the
+// whole log, not only the events before the current step.
+//
+// Before the jump, the editor must have opened that entrypoint file
+// (`entryFileName`), as a file it can read.
 defineLanguageSmokeTests({
   language: 'Solana',
   traceName: 'solana-flow-test',
   entryFileName: 'lib.rs',
-  jumpToCall: 'process_instruction',
   expectedFileName: 'solana_flow_test.rs',
   calltraceFunction: 'process_instruction',
+  jumpToCalltraceFunction: true,
   variableName: 'sum_val',
+  extraStepsForLocals: 3,
   langId: 'Solana',
   eventLogText: 'result',
-  extraStepsForLocals: 3,
 })

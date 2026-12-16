@@ -158,6 +158,28 @@ Test files:
 - `wdio.conf.ts` — WDIO configuration with VS Code Insiders resolution, chromedriver
   setup, and test workspace configuration
 
+### Scenario lane (`just scenario-lane`)
+
+CodeTracer's user-level scenarios (`test/scenarios/`) run on VS Code through
+`scripts/scenarios.sh`, with codetracer's pack (`../codetracer`), the runner
+from `../DemoVideoScript` and the WebDriverIO arm from
+`../DemoVideoScript-WebDriverIO`. The runner and the arm must be at the
+revisions **`test/scenarios/siblings/repro.lock`** pins: `just scenario-build`
+refuses a checkout at another revision (or with uncommitted changes) with exit
+3 and the `git checkout` that fixes it, and `scenario-lint`, `scenario-lane` and
+`scenario-run` rebuild a runner or arm built from one. Set
+`CT_SCENARIOS_ALLOW_OFF_PIN=1` to build against a sibling's work in progress on
+purpose; the build then warns loudly, and its results do not show the pinned
+revisions. `DVS_BIN` (a runner built elsewhere) is accepted only with it.
+
+To move a pin, check the sibling out at the new, **published** revision beside
+this repository, run `repro lock refresh .` in `test/scenarios/siblings`, and
+commit the lock. Move the `upload-failed-runs` action's revision in
+`.github/workflows/ci.yml` with DemoVideoScript's pin; `just
+test-scenarios-sibling-pin` checks the refusal and that the two agree. CI runs
+the lane at the end of the `wdio-integration` job, provisioning both siblings
+from the lock with `repro develop --all --reset`.
+
 ### Extension host tests (`just test-vscode`)
 
 `just test-vscode` runs the mocha suites in `src/test/` inside VS Code through

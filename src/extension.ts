@@ -11,8 +11,11 @@ import {
   registerPanelSerializers,
 } from "./initPanels";
 import * as sessionHost from "./sessionHost";
+import { traceNimAtCaret } from "./nimTrace";
 import { activePanels } from "./panelManager";
 import { MarketingListener, makeVsCodeDispatcher, DEFAULT_MARKETING_PORT } from "./marketing_listener";
+import { CollabManager } from "./collabManager";
+import type { CollabStateSnapshot } from "./collabClient";
 import * as utils from "./utils";
 import * as os from "os";
 import * as fs from "fs";
@@ -35,6 +38,7 @@ import {
 } from "./ct_vscode.js";
 
 let extensionContext: vscode.ExtensionContext | undefined;
+let collabManager: CollabManager | undefined;
 let hostWired = false;
 let flowInsetPath: string | undefined;
 const flowInsets = new Map<number, vscode.WebviewEditorInset>();
@@ -902,14 +906,19 @@ async function readTraceMetadata(traceFolder: string): Promise<TraceMetadata | u
 
 async function readTracePaths(traceFolder: string): Promise<string[]> {
   // Trace paths format: https://github.com/metacraft-labs/CodeTracer/blob/main/libs/runtime_tracing/docs/trace_json_spec.md
-  const pathsFile = path.join(traceFolder, "trace_paths.json");
-  try {
-    const raw = await readFile(pathsFile, "utf8");
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((entry) => typeof entry === "string") : [];
-  } catch {
-    return [];
+  for (const filename of ["trace_paths.json", "paths.json"]) {
+    const pathsFile = path.join(traceFolder, filename);
+    try {
+      const raw = await readFile(pathsFile, "utf8");
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return parsed.filter((entry) => typeof entry === "string");
+      }
+    } catch {
+      // try next filename
+    }
   }
+  return [];
 }
 
 /**
@@ -972,13 +981,18 @@ async function findFirstTraceSourceFile(traceFolder: string): Promise<string | u
       continue;
     }
     seen.add(candidate);
-    try {
-      const stat = fs.statSync(candidate);
-      if (stat.isFile()) {
-        return candidate;
+    const diskCandidates = path.isAbsolute(candidate)
+      ? [candidate]
+      : [candidate, `/${candidate}`];
+    for (const diskPath of diskCandidates) {
+      try {
+        const stat = fs.statSync(diskPath);
+        if (stat.isFile()) {
+          return diskPath;
+        }
+      } catch {
+        // ignore missing files on disk
       }
-    } catch {
-      // ignore missing files on disk
     }
 
     const traceCopy = resolveTraceFileCopyPath(traceFolder, candidate);
@@ -1007,6 +1021,17 @@ async function findFirstTraceSourceFile(traceFolder: string): Promise<string | u
       for (const entry of entries) {
         const entryPath = path.join(current, entry.name);
         if (entry.isFile()) {
+          // Prefer the real on-disk source file when it exists so the tab URI
+          // matches what replay-server reports in stackTrace (avoiding duplicate tabs).
+          const relFromFiles = path.relative(filesRoot, entryPath);
+          const onDisk = `/${relFromFiles.replace(/^\/+/, "")}`;
+          try {
+            if (fs.statSync(onDisk).isFile()) {
+              return onDisk;
+            }
+          } catch {
+            // fall back to bundled trace copy
+          }
           return entryPath;
         }
         if (entry.isDirectory()) {
@@ -1362,9 +1387,13 @@ async function reinitCommands(context: vscode.ExtensionContext) {
   let nimBackendAvailable = false;
   try {
     dapVsCodeApi = newDapVsCodeApi(vscode, context);
+  } catch {
+    console.warn('[CodeTracer] Nim middleware (ct_vscode.js) not available');
+  }
+  try {
     nimBackendAvailable = sessionHost.startSessionHost(context);
   } catch {
-    console.warn('[CodeTracer] Nim backend (ct_vscode.js) not available — running in stub mode');
+    console.warn('[CodeTracer] Nim session host (vscode_host.js) not available — running in stub mode');
   }
   if (dapVsCodeApi) {
     (vscode.window as any).dapVsCodeApi = dapVsCodeApi;
@@ -1374,6 +1403,9 @@ async function reinitCommands(context: vscode.ExtensionContext) {
     registerHostFlowDecorations(context);
     // The source editor role is always VS Code's editor: a file opened in
     // CodeTracer's file tree opens there.
+    sessionHost.onNotice((message) => {
+      void vscode.window.showWarningMessage(message);
+    });
     sessionHost.onOpenFile(async (filePath) => {
       try {
         const doc = await vscode.workspace.openTextDocument(filePath);
@@ -1384,7 +1416,7 @@ async function reinitCommands(context: vscode.ExtensionContext) {
     });
   }
 
-  if (!valid) {
+  if (!valid && !(process.env.CT_COLLAB_JOIN && process.env.CT_COLLAB_JOIN.trim())) {
     // Show the prompt asynchronously (fire-and-forget) so it doesn't block
     // extension activation. The stub commands below will also prompt when invoked.
     void promptForExecutablePath();
@@ -1450,6 +1482,10 @@ async function reinitCommands(context: vscode.ExtensionContext) {
     stub('ct-vscode.addTracepoint');
     stub('ct-vscode.historyBack');
     stub('ct-vscode.historyForward');
+    stub('ct-vscode.viewGeneratedCSource');
+    stub('ct-vscode.viewDisassembly');
+    stub('ct-vscode.traceMacroAtCursor');
+    stub('ct-vscode.traceStaticBlockAtCursor');
     // Value Origin Tracking (M6): the command is *always* contributed in
     // package.json so the verification suite finds it after activation,
     // regardless of whether the Nim backend has finished loading. When the
@@ -1514,7 +1550,14 @@ async function reinitCommands(context: vscode.ExtensionContext) {
         return;
       }
 
-      await addTracepoint(context, editor, editor.selection.active.line);
+      const added = await addTracepoint(context, editor, editor.selection.active.line);
+      if (added) {
+        collabManager?.notifyLocalTracepoint(
+          editor.document.uri.fsPath,
+          editor.selection.active.line + 1,
+          true,
+        );
+      }
     });
 
     // Value Origin Tracking (M6): the command resolves the variable name to
@@ -1530,6 +1573,131 @@ async function reinitCommands(context: vscode.ExtensionContext) {
     // jump history (SDF-AREQ8 keeps VS Code's own toolbar).
     register('ct-vscode.historyBack', () => sessionHost.moveInHistory(true));
     register('ct-vscode.historyForward', () => sessionHost.moveInHistory(false));
+
+    // The Low Level Code panel. View Generated C Source: the C the Nim
+    // compiler generated for the caret's line, from the recording; View
+    // Disassembly: the stop's machine code. Either opens the panel beside
+    // the source and leaves the keyboard in the editor.
+    register('ct-vscode.viewGeneratedCSource', () => {
+      const ed = vscode.window.activeTextEditor;
+      const why = sessionHost.showGeneratedC(ed?.document.uri.fsPath ?? "", (ed?.selection.active.line ?? -1) + 1);
+      if (why) {
+        vscode.window.showWarningMessage(why);
+        return;
+      }
+      openPanel(context, "lowLevelCode");
+    });
+    register('ct-vscode.viewDisassembly', () => {
+      sessionHost.showDisassembly();
+      openPanel(context, "lowLevelCode");
+    });
+    // A step pressed while the Low Level Code panel has the focus goes by
+    // instruction when the session's engine steps so (package.json binds
+    // F10, F11 and Shift+F10 to these there), else by line, saying so.
+    const instructionStep = async (operation: string, byLine: string) => {
+      const session = vscode.debug.activeDebugSession;
+      const step = sessionHost.instructionStep(operation);
+      if (!session || session.type !== "codetracer-debug" || !step.offered) {
+        if (step.note) {
+          vscode.window.setStatusBarMessage(step.note, 4000);
+        }
+        await vscode.commands.executeCommand(byLine);
+        return;
+      }
+      const item: any = (vscode.debug as any).activeStackItem;
+      let threadId: number | undefined = item?.session?.id === session.id ? item.threadId : undefined;
+      if (threadId === undefined) {
+        const threads = await session.customRequest("threads");
+        threadId = threads?.threads?.[0]?.id;
+      }
+      // VS Code focuses the source editor at the stop the step reaches
+      // (`debug.focusEditorOnBreak`), which would make the next key step by
+      // line: the panel takes the focus back once VS Code has shown the stop.
+      const panel = activePanels().get("lowLevelCode");
+      if (panel) {
+        const refocus = vscode.debug.onDidChangeActiveStackItem(() => {
+          refocus.dispose();
+          clearTimeout(timer);
+          setTimeout(() => panel.reveal(undefined, false), 150);
+        });
+        const timer = setTimeout(() => refocus.dispose(), 30_000);
+      }
+      await session.customRequest(step.command, { ...step.args, threadId: threadId ?? 1 });
+    };
+    register('ct-vscode.stepOverInstruction', () =>
+      instructionStep("debugger.step-over", "workbench.action.debug.stepOver"));
+    register('ct-vscode.stepIntoInstruction', () =>
+      instructionStep("debugger.step-into", "workbench.action.debug.stepInto"));
+    register('ct-vscode.stepBackInstruction', () =>
+      instructionStep("debugger.reverse-step-over", "workbench.action.debug.stepBack"));
+    // Nim's compile-time code, traced from the caret: the recording opens as
+    // a debug session of its own, beside the one it was traced from.
+    const traceNim = async (action: sessionHost.NimTraceAction, label: string) => {
+      const ed = vscode.window.activeTextEditor;
+      if (!ed) {
+        vscode.window.showInformationMessage(`${label}: open a Nim file first.`);
+        return;
+      }
+      const outcome = await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title: label },
+        () => traceNimAtCaret(path.join(context.globalStorageUri.fsPath, "nim-traces"), ed, action)
+      );
+      if (!outcome.ok) {
+        vscode.window.showWarningMessage(outcome.message);
+        return;
+      }
+      const name = path.basename(outcome.folder);
+      let traced: vscode.DebugSession | undefined;
+      const watch = vscode.debug.onDidStartDebugSession((s) => {
+        if (s.configuration?.traceFolder === outcome.folder) {
+          traced = s;
+        }
+      });
+      const started = await vscode.debug.startDebugging(undefined, {
+        type: "codetracer-debug",
+        request: "launch",
+        name,
+        program: path.basename(ed.document.uri.fsPath),
+        cwd: path.dirname(ed.document.uri.fsPath),
+        traceFolder: outcome.folder,
+      });
+      watch.dispose();
+      if (!started || !traced) {
+        vscode.window.showErrorMessage(`${label}: could not open ${outcome.folder}`);
+        return;
+      }
+      await showTracedSession(traced, name);
+    };
+    // The trace opens in front, as a new session tab does in CodeTracer.
+    // VS Code moves its focus to a session that stops only while no other
+    // session's frame has it, and its API cannot focus a session; its own
+    // session picker (Debug: Select Debug Session) can, so the trace is
+    // picked there once it has stopped, and the Debug Console the picker
+    // reveals is closed again.
+    const showTracedSession = async (session: vscode.DebugSession, name: string) => {
+      const deadline = Date.now() + 120_000;
+      while (Date.now() < deadline) {
+        try {
+          const trace = await session.customRequest("stackTrace", { threadId: 1, startFrame: 0, levels: 1 });
+          if ((trace?.stackFrames?.length ?? 0) > 0) {
+            break;
+          }
+        } catch {
+          // not stopped yet
+        }
+        await new Promise((r) => setTimeout(r, 250));
+      }
+      if (vscode.debug.activeDebugSession?.id === session.id) {
+        return;
+      }
+      await vscode.commands.executeCommand("workbench.action.quickOpen", `debug consoles ${name}`);
+      await new Promise((r) => setTimeout(r, 300));
+      await vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem");
+      await vscode.commands.executeCommand("workbench.action.closePanel");
+      await vscode.commands.executeCommand("workbench.action.focusFirstEditorGroup");
+    };
+    register('ct-vscode.traceMacroAtCursor', () => traceNim("macro", "Trace Macro Execution"));
+    register('ct-vscode.traceStaticBlockAtCursor', () => traceNim("static-block", "Trace Static Block Execution"));
   }
 
   if (miscDisposables.length === 0) {
@@ -1543,18 +1711,23 @@ async function reinitCommands(context: vscode.ExtensionContext) {
           if (pendingLaunchPanels && !ctStarted) {
             console.log('[CodeTracer] Initializing panels for launch...');
             await reinitCommands(context);
-            await initPanelsIfNeeded(context);
 
-            // Open a source file from the trace so the editor isn't empty,
-            // and give the session's file tree the recording's sources.
+            // Open a source file from the trace FIRST so it occupies editor group 1
+            // and CodeTracer's panels open side-by-side in editor group 2 (ViewColumn.Two).
             const traceFolder = session.configuration?.traceFolder as string | undefined;
             if (traceFolder) {
-              sessionHost.setSourceFiles(session.id, await readTracePaths(traceFolder));
+              const legacyPaths = await readTracePaths(traceFolder);
+              const sourcePaths = legacyPaths.length > 0
+                ? legacyPaths
+                : (readCtfsTrace(traceFolder)?.paths ?? []);
+              sessionHost.setSourceFiles(session.id, sourcePaths);
               const opened = await openTraceSourceFile(traceFolder);
               if (!opened) {
                 console.warn('[CodeTracer] No trace source file found to open automatically');
               }
             }
+
+            await initPanelsIfNeeded(context);
 
             // Enable CodeTracer context menu items
             vscode.commands.executeCommand('setContext', 'codetracer:active', true);
@@ -1663,6 +1836,10 @@ export interface CodeTracerExtensionExports {
     id: string,
     panel: { webview: { postMessage(message: unknown): Thenable<boolean> } }
   ): () => void;
+  getCollabState(): CollabStateSnapshot;
+  joinCollabSession(roomUrl: string, tracePath?: string, displayName?: string): Promise<boolean>;
+  setCollabFollow(follow: boolean): void;
+  leaveCollabSession(): void;
 }
 
 export async function activate(context: vscode.ExtensionContext): Promise<CodeTracerExtensionExports> {
@@ -1676,6 +1853,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<CodeTr
   context.subscriptions.push(sessionHost.registerEventObservation());
   // initial (stub or real)
   await reinitCommands(context);
+  // Cross-surface live collaboration manager (WebSocket room hub).
+  collabManager = new CollabManager(context);
+  context.subscriptions.push(collabManager);
   // Marketing/test driver listener (opt-in via setting).
   await maybeStartMarketingListener(context);
   context.subscriptions.push(
@@ -1756,6 +1936,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<CodeTr
     }
   }));
 
+  void collabManager.maybeAutoJoinFromEnv();
+
   return {
     showValueOrigin: (expression: string) => sessionHost.showValueOrigin(expression),
     openPanels: () => [...activePanels().keys()],
@@ -1768,10 +1950,17 @@ export async function activate(context: vscode.ExtensionContext): Promise<CodeTr
       });
       return () => observing.dispose();
     },
+    getCollabState: () => collabManager!.getState(),
+    joinCollabSession: (roomUrl: string, tracePath?: string, displayName?: string) =>
+      collabManager!.joinSession(roomUrl, tracePath, displayName),
+    setCollabFollow: (follow: boolean) => collabManager!.setFollow(follow),
+    leaveCollabSession: () => collabManager!.leaveSession(),
   };
 }
 
 export function deactivate() {
+  collabManager?.dispose();
+  collabManager = undefined;
   disposePanels();
   disposeCommands();
   adapterFactoryDisposable?.dispose();

@@ -19,6 +19,7 @@ build:
         exit 1
     fi
     ct_dir="$(cd "${ct_dir}" && pwd)"
+    just check-design-system "${ct_dir}"
     ext_dir="$(pwd)"
     mkdir -p ./media ./backend
     npm install
@@ -52,14 +53,25 @@ build:
         ./media/styles/default_dark_theme_extension.css
     rm -rf ./media/resources ./media/design-system
     cp -r "${ct_dir}/src/public/resources" ./media/resources
-    if [[ -d "${ct_dir}/libs/codetracer-design-system/SpaceGrotesk_Complete" ]]; then
-        cp -r "${ct_dir}/libs/codetracer-design-system" ./media/design-system
-    else
-        echo "warning: ${ct_dir}/libs/codetracer-design-system is not checked out; the panels fall back to system fonts" >&2
-    fi
+    cp -r "${ct_dir}/libs/codetracer-design-system" ./media/design-system
 
     npm run compile:ts
     cp ./media/ct_vscode.js out/ct_vscode.js
+
+# The fonts the panels' stylesheet names (SpaceGrotesk, SpaceMono) are files
+# of codetracer's design system (its libs/codetracer-design-system
+# submodule), which `build` copies into media/. Without them every panel
+# draws in the browser's default serif, and nothing else notices, so `build`
+# checks for them before it starts.
+check-design-system ct_dir:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ ! -d "{{ct_dir}}/libs/codetracer-design-system/SpaceGrotesk_Complete" ]]; then
+        echo "error: {{ct_dir}}/libs/codetracer-design-system is not checked out, so the panels would draw in a serif fallback font." >&2
+        echo "       Fetch it in the codetracer checkout: git submodule update --init libs/codetracer-design-system" >&2
+        exit 1
+    fi
+    echo "design system: {{ct_dir}}/libs/codetracer-design-system"
 
 # TypeScript-only build (no Nim/Rust dependencies)
 build-npm:
@@ -84,6 +96,11 @@ compile-ts:
 # Compile/typecheck WDIO config, helpers, and specs.
 compile-wdio:
     npm run compile:wdio
+
+# Unit-test the WDIO helpers that need no VS Code (test/wdio/helpers/*.test.ts),
+# with Node's built-in runner and the tsx loader WDIO itself loads specs with.
+test-wdio-helpers:
+    node --import tsx --test test/wdio/helpers/*.test.ts
 
 # Run the VS Code extension host tests from src/test under Xvfb. Fails when
 # vscode-test fails, and also when it exits 0 without mocha's `<N> passing`
@@ -279,6 +296,19 @@ prepare-wdio-stylus-fixture:
 test-stylus-fixture:
     bash scripts/test-stylus-fixture.sh
 
+# Run the real WDIO binary preparation against a staged workspace whose
+# ct-native-replay cannot load: it must be rebuilt once, or the step must fail
+# naming it (scripts/test-prepare-wdio-codetracer-bin.sh).
+test-prepare-wdio-codetracer-bin:
+    bash scripts/test-prepare-wdio-codetracer-bin.sh
+
+# Runs the real trace-recording script against a staged workspace whose
+# codetracer dev env activates slowly (scripts/test-record-test-traces.sh).
+# (`just --list` shows only the last comment line, so it is the summary.)
+# Check that the dev-env activation's output reaches the log while it runs.
+test-record-test-traces:
+    bash scripts/test-record-test-traces.sh
+
 prepare-wdio-value-origin-fixtures:
     scripts/prepare-wdio-fixtures.sh value-origin
 
@@ -326,10 +356,13 @@ test-wdio-value-origin: prepare-wdio-value-origin-fixtures
 # CodeTracer's user-level scenarios on VS Code (test/scenarios/): the pack is
 # codetracer's, the runner DemoVideoScript's and the arm
 # DemoVideoScript-WebDriverIO's, all sibling checkouts; the binding is this
-# repository's (test/scenarios/codetracer-binding.ts). scripts/scenarios.sh
-# says what each needs. A failed run's recording is under build/scenario-runs/.
-scenario-build:
-    bash scripts/scenarios.sh build
+# repository's (test/scenarios/codetracer-binding.ts). The runner and the arm
+# must be at the revisions test/scenarios/siblings/repro.lock pins (its
+# repro.nim says how to move a pin); a checkout at another revision is
+# refused unless CT_SCENARIOS_ALLOW_OFF_PIN=1. scripts/scenarios.sh says what
+# each needs. A failed run's recording is under build/scenario-runs/.
+scenario-build *parts:
+    bash scripts/scenarios.sh build {{parts}}
 
 # Every scenario against the pack: no step may reach application code.
 scenario-lint:
@@ -343,12 +376,17 @@ scenario-lane:
 scenario-run scenario *args:
     just _xvfb-run "bash scripts/scenarios.sh run {{scenario}} {{args}}"
 
+# scripts/scenarios.sh refuses a runner or arm checkout off the test lock's
+# pins, and rebuilds one built from it (scratch checkouts, a stand-in nim).
+test-scenarios-sibling-pin:
+    bash scripts/scenarios-sibling-pin-test.sh
+
 # Run all WDIO tests
 test-wdio: prepare-wdio-fixtures
     just _xvfb-run "npx wdio run wdio.conf.ts"
 
 # Run every repo-local test/check entrypoint; full WDIO needs siblings/fixtures.
-test: test-dev-shell lint compile-ts compile-wdio test-stylus-fixture test-vscode test-vscode-control test-wdio
+test: test-dev-shell lint compile-ts compile-wdio test-wdio-helpers test-scenarios-sibling-pin test-stylus-fixture test-prepare-wdio-codetracer-bin test-record-test-traces test-vscode test-vscode-control test-wdio
 
 # Evaluate the locked development environment on every advertised platform.
 test-dev-shell:

@@ -29,6 +29,10 @@ const EXPECTED_COMMANDS = [
 	'ct-vscode.backwardSourceLineJump',
 	'ct-vscode.addToScratchpad',
 	'ct-vscode.addTracepoint',
+	'ct-vscode.viewGeneratedCSource',
+	'ct-vscode.viewDisassembly',
+	'ct-vscode.traceMacroAtCursor',
+	'ct-vscode.traceStaticBlockAtCursor',
 ];
 
 suite('Extension Test Suite', () => {
@@ -51,6 +55,46 @@ suite('Extension Test Suite', () => {
 				`expected command to be registered: ${command}`
 			);
 		}
+	});
+
+	test('a Nim trace keeps the sources it steps through beside it', () => {
+		// The compiler's tracer records source paths, not text: the replay
+		// reads a recording's sources from `<folder>/files/<absolute path>`.
+		// eslint-disable-next-line @typescript-eslint/no-require-imports
+		const { bundleNimTraceSources } = require('../nimTrace') as typeof import('../nimTrace');
+		const os = require('os') as typeof import('os');
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-nim-bundle-'));
+		try {
+			const project = path.join(dir, 'project');
+			fs.mkdirSync(project);
+			fs.writeFileSync(path.join(project, 'main.nim'), 'echo 1\n');
+			fs.writeFileSync(path.join(project, 'build.nims'), 'echo 2\n');
+			fs.writeFileSync(path.join(project, 'notes.txt'), 'not Nim\n');
+			const folder = path.join(dir, 'trace');
+			bundleNimTraceSources(folder, path.join(project, 'main.nim'));
+			const copy = (name: string) => path.join(folder, 'files', path.join(project, name).replace(/^\/+/, ''));
+			assert.strictEqual(fs.readFileSync(copy('main.nim'), 'utf8'), 'echo 1\n');
+			assert.strictEqual(fs.readFileSync(copy('build.nims'), 'utf8'), 'echo 2\n');
+			assert.ok(!fs.existsSync(copy('notes.txt')), 'only Nim sources are bundled');
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test('a step in the Low Level Code panel is bound to stepping by instruction', () => {
+		const extension = vscode.extensions.getExtension(EXTENSION_ID);
+		assert.ok(extension, 'extension should be installed');
+		const pkg = JSON.parse(fs.readFileSync(path.join(extension!.extensionPath, 'package.json'), 'utf8')) as {
+			contributes: { keybindings: Array<{ command: string; key: string; when?: string }> };
+		};
+		const bound = (key: string) => pkg.contributes.keybindings
+			.filter((k) => k.key === key && (k.when ?? '').includes("activeWebviewPanelId == 'codetracer.lowLevelCode'"))
+			.map((k) => k.command);
+		assert.deepStrictEqual(bound('f10'), ['ct-vscode.stepOverInstruction']);
+		assert.deepStrictEqual(bound('f11'), ['ct-vscode.stepIntoInstruction']);
+		// after the generic Shift+F10 binding: VS Code takes the last matching rule
+		const shiftF10 = pkg.contributes.keybindings.filter((k) => k.key === 'shift+f10').map((k) => k.command);
+		assert.strictEqual(shiftF10[shiftF10.length - 1], 'ct-vscode.stepBackInstruction');
 	});
 
 	test('Configuration defaults are available', () => {

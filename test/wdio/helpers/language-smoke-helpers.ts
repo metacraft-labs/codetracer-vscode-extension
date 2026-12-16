@@ -22,6 +22,9 @@ import {
   screenshot, writeDiag,
 } from './diagnostics'
 import { resolveTracePath, traceExists } from './trace-utils'
+import { lastMove, type DapResult } from './dap-client'
+import { checkFlowAtStop } from './flow-at-stop'
+import { localMismatch } from './locals'
 
 // ---- Configuration ----
 
@@ -61,12 +64,21 @@ export interface LanguageSmokeConfig {
    *  a recording that starts in code generated around the program, such as
    *  the SBF entrypoint the Solana `entrypoint!` macro expands to, which is
    *  drawn from `solana-program-entrypoint`'s own `src/lib.rs`. The editor
-   *  must open it first, as a file it can read. */
+   *  must open it first, as a file it can read, before any jump or step
+   *  moves the session on. */
   entryFileName?: string
-  /** Reach `expectedFileName` through the call trace: search for this
-   *  function and jump to its first call, as the Call Trace's search and a
-   *  click on its result do. Used with `entryFileName`. */
-  jumpToCall?: string
+  /** Before the editor check, jump to the first call of
+   *  `calltraceFunction` through the call trace's search
+   *  (`ct/search-calltrace`, then `ct/calltrace-jump` on the result), the
+   *  way a user reaches it from the Call Trace pane. For recordings that
+   *  open in code the toolchain puts in front of the program — a Solana
+   *  program opens in the `entrypoint!` code of solana-program-entrypoint,
+   *  and its own `process_instruction` starts ~176 steps later — where a
+   *  step count (`stepsBeforeEditorCheck`) would depend on the entrypoint
+   *  crate's version and the account count. The steps that follow
+   *  (`useStepIn`, `extraStepsForLocals`) then count from the function's
+   *  entry. */
+  jumpToCalltraceFunction?: boolean
   /** When true, the locals test only verifies that loadLocals returns a
    *  valid (ok: true) response — it does not assert that a specific
    *  variable is present. This is used for rr-based languages (Rust, Nim,
@@ -161,31 +173,53 @@ export async function assertCalltraceContains(
   }
 }
 
-/** Verify locals contain a known variable name. */
+/**
+ * Load the locals at the current position and fail unless they list the
+ * variable named exactly `variableName`, displaying exactly `expectedValue`
+ * when one is given (`localMismatch` in `locals.ts`). The response is written
+ * to `diagFile` first, so a failure leaves it behind for inspection.
+ */
+async function expectLocal(
+  session: DebugSession,
+  langId: string,
+  diagFile: string,
+  variableName: string,
+  expectedValue?: string,
+): Promise<void> {
+  const result = await session.loadLocals({ lang: langId, countBudget: 100, depthLimit: 3 })
+  if (!result.ok) {
+    console.warn('Locals request failed:', result.error)
+  }
+  expect(result.ok).toBe(true)
+  writeDiag(diagFile, result.data ?? null)
+  // `undefined` when the variable is listed (with the expected value); a
+  // failure prints the reason, which names every variable the response held.
+  expect(localMismatch(result.data, variableName, expectedValue)).toBeUndefined()
+}
+
+/**
+ * Verify the locals list the variable named exactly `variableName`.
+ *
+ * The name is matched against each listed local (`findLocal` in `locals.ts`),
+ * not searched for in the serialized response: that search passes for `a` on
+ * `{"locals":[]}` and for any name contained in another local's name.
+ */
 export async function assertLocalsContainVariable(
   session: DebugSession,
   variableName: string,
   langId: string,
 ): Promise<void> {
-  const result = await session.loadLocals({ lang: langId, countBudget: 100, depthLimit: 3 })
-  if (result.ok && result.data) {
-    const dataStr = JSON.stringify(result.data)
-    writeDiag('locals.json', result.data)
-    expect(dataStr).toContain(variableName)
-  } else {
-    console.warn('Locals did not return inline data:', result.error)
-    expect(result.ok).toBe(true)
-  }
+  await expectLocal(session, langId, 'locals.json', variableName)
 }
 
 /**
- * Verify locals contain a variable with a specific expected value.
+ * Verify the locals list the variable named exactly `variableName`, and that
+ * it displays exactly `expectedValue`.
  *
- * This is a stricter alternative to `assertLocalsContainVariable` — it checks
- * both the variable name AND its value. The value comparison is performed as a
- * substring match against the JSON-serialised locals payload so that it works
- * regardless of the exact DAP response structure (nested `value` field, inline
- * string representation, etc.).
+ * This is a stricter alternative to `assertLocalsContainVariable`. The value
+ * compared is the text the matching local itself displays (`displayValue` in
+ * `locals.ts`: its integer, raw word, text, float or char), so a value held by
+ * another local, or occurring anywhere else in the response, does not count.
  */
 export async function assertLocalsContainVariableWithValue(
   session: DebugSession,
@@ -193,41 +227,51 @@ export async function assertLocalsContainVariableWithValue(
   expectedValue: string,
   langId: string,
 ): Promise<void> {
-  const result = await session.loadLocals({ lang: langId, countBudget: 100, depthLimit: 3 })
-  expect(result.ok).toBe(true)
+  await expectLocal(session, langId, 'locals-with-value.json', variableName, expectedValue)
+}
 
-  if (result.ok && result.data) {
-    const dataStr = JSON.stringify(result.data)
-    writeDiag('locals-with-value.json', result.data)
+/** Whether a call-trace `Call` is a call of `functionName`: its name is
+ *  exactly that, or a path ending in `::functionName` (DWARF-named Rust
+ *  functions may be qualified). */
+function isCallOf(call: any, functionName: string): boolean {
+  const names = [call?.location?.functionName, call?.rawName]
+    .filter((n): n is string => typeof n === 'string')
+  return names.some((n) => n === functionName || n.endsWith(`::${functionName}`))
+}
 
-    // First verify the variable name exists in the response.
-    expect(dataStr).toContain(variableName)
-
-    // Then verify the expected value also appears. Because the DAP response
-    // format varies (e.g. `{ name: "x", value: "42" }` vs a nested object),
-    // we check for the value as a substring of the full JSON payload.
-    expect(dataStr).toContain(expectedValue)
-
-    // If we have a structured locals array, also log the matching variable for
-    // diagnostic purposes.
-    if (result.data.locals && Array.isArray(result.data.locals)) {
-      const matching = result.data.locals.filter(
-        (l: any) => {
-          const name = l.name ?? l.variable_name ?? ''
-          return name === variableName || String(name).includes(variableName)
-        },
-      )
-      for (const v of matching) {
-        console.log(
-          `  [assertLocalsContainVariableWithValue] ${v.name ?? v.variable_name}: ` +
-          JSON.stringify(v.value ?? v).substring(0, 120),
-        )
-      }
-    }
-  } else {
-    console.warn('Locals did not return inline data:', result.error)
-    expect(result.ok).toBe(true)
+/**
+ * Jump to the first call of `functionName` the call trace's search finds,
+ * and verify the session stopped in `expectedFileName`.
+ *
+ * The DAP-level counterpart of the desktop scenario that types the function
+ * into the Call Trace pane's search box and activates the first result
+ * (codetracer `src/tests/scenarios/languages/solana-opens-at-entry.yaml`).
+ * The search's regex can match other names that merely contain
+ * `functionName`, so the call is chosen by `isCallOf`; when several calls
+ * match, the search returns them in recording order and the first is taken.
+ */
+export async function jumpToFirstCall(
+  session: DebugSession,
+  functionName: string,
+  expectedFileName: string,
+): Promise<void> {
+  const search = await session.searchCalltrace(functionName)
+  writeDiag(`calltrace-search-${functionName}.json`, search.data ?? search.error)
+  expect(search.ok).toBe(true)
+  const calls: any[] = Array.isArray(search.data?.calls) ? search.data.calls : []
+  const call = calls.find((c) => isCallOf(c, functionName))
+  if (!call) {
+    throw new Error(
+      `ct/search-calltrace found no call of ${functionName} among ${calls.length} result(s): ` +
+      JSON.stringify(calls.map((c) => c?.location?.functionName ?? c?.rawName)),
+    )
   }
+  const before = await session.currentLocation()
+  const { result, location } = await session.calltraceJump(call.location)
+  writeDiag(`calltrace-jump-${functionName}.json`, { before, call: call.location, result, location })
+  expect(result.ok).toBe(true)
+  expect(path.basename(location.file)).toBe(expectedFileName)
+  expect(location.line).toBeGreaterThan(0)
 }
 
 /** Verify step-over works and changes the current location. */
@@ -245,17 +289,40 @@ export async function assertStepWorks(
   writeDiag('step-over.json', { before, after })
 }
 
-/** Verify flow data loads (primarily for RR-based traces). */
+/**
+ * Assert that `result` (a `loadFlow` answer) is the flow of the call the
+ * session is stopped in now: the request succeeded, and the flow's function,
+ * call, starting step and lines agree with the stop DAP reports and with the
+ * last `ct/complete-move` (`checkFlowAtStop` in `flow-at-stop.ts`). A flow
+ * that merely arrived non-empty is not enough: the flow of step 0 is never
+ * empty, wherever the session is stopped.
+ *
+ * Writes the flow and the comparison to `diagName` either way.
+ */
+export async function assertFlowAtCurrentStop(
+  session: DebugSession,
+  result: DapResult,
+  diagName: string,
+): Promise<void> {
+  if (!result.ok) {
+    writeDiag(diagName, { error: result.error })
+    throw new Error(`loadFlow failed: ${result.error}`)
+  }
+  const stop = await session.currentStop()
+  const move = await lastMove()
+  const report = checkFlowAtStop(result.data, stop, move)
+  writeDiag(diagName, { flow: result.data, report })
+  console.log('[flow] at stop:', JSON.stringify({ ...report, flowLines: report.flowLines.length }))
+  expect(report.mismatches).toEqual([])
+}
+
+/** Verify the flow of the current stop loads (Playwright's
+ *  `assertFlowValueVisible`): see `assertFlowAtCurrentStop`. */
 export async function assertFlowLoads(
   session: DebugSession,
 ): Promise<void> {
   const result = await session.loadFlow(0)
-  if (result.ok && result.data) {
-    writeDiag('flow.json', result.data)
-  } else {
-    console.warn('Flow did not load:', result.error)
-    expect(result.ok).toBe(true)
-  }
+  await assertFlowAtCurrentStop(session, result, 'flow.json')
 }
 
 /** Verify terminal output contains expected text. */
@@ -347,14 +414,19 @@ export function defineLanguageSmokeTests(config: LanguageSmokeConfig): void {
       }
     })
 
+    if (config.entryFileName) {
+      it(`opens the entry file ${config.entryFileName} in the editor first`, async () => {
+        await assertEditorLoadsFile(editor, config.entryFileName!)
+      })
+    }
+
+    if (config.jumpToCalltraceFunction) {
+      it(`jumps to ${config.calltraceFunction} through the calltrace search`, async () => {
+        await jumpToFirstCall(session, config.calltraceFunction, config.expectedFileName)
+      })
+    }
+
     it(`opens ${config.expectedFileName} in the editor`, async () => {
-      if (config.entryFileName) {
-        await assertEditorLoadsFile(editor, config.entryFileName)
-      }
-      if (config.jumpToCall) {
-        const location = await session.jumpToCall(config.jumpToCall)
-        console.log(`[${config.language}] At ${config.jumpToCall}:`, JSON.stringify(location))
-      }
       if (config.stepsBeforeEditorCheck) {
         for (let i = 0; i < config.stepsBeforeEditorCheck; i++) {
           await session.stepOver(2000)
@@ -416,10 +488,17 @@ export function defineLanguageSmokeTests(config: LanguageSmokeConfig): void {
 
     if (config.eventLogText) {
       it(`event log contains "${config.eventLogText}"`, async () => {
+        // `ct/event-load` with no window answers the recorded log from its
+        // start (the replay server's `event_load`: the first 20 events,
+        // whatever the current step; `indexAtTick` only marks where the
+        // current step falls in it). So an event recorded after the current
+        // position is listed too -- Solana's `result: 94` is written ~90
+        // steps after the step the locals test leaves the session on.
+        // A failed request or an empty answer is a failure, not a pass.
         const result = await session.loadEvents()
-        if (result.ok && result.data) {
-          expect(JSON.stringify(result.data)).toContain(config.eventLogText)
-        }
+        writeDiag(`${config.language.toLowerCase()}-event-log.json`, result.data ?? result.error)
+        expect(result.ok).toBe(true)
+        expect(JSON.stringify(result.data ?? null)).toContain(config.eventLogText)
       })
     }
 

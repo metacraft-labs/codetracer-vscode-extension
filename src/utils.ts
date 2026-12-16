@@ -134,7 +134,8 @@ export type PanelKind =
   | "flow"
   | "pointList"
   | "fileTree"
-  | "requestPanel";
+  | "requestPanel"
+  | "lowLevelCode";
 
 /**
  * The HTML of one CodeTracer panel's webview.
@@ -161,11 +162,45 @@ export function getPanelWebviewContent(
     <meta charset="utf-8">
     <title>CodeTracer</title>
     <link id="theme" rel="stylesheet" href="${theme}">
+    <style>
+      /* The theme sets html { height: stretch / -webkit-fill-available } and
+         body { height: inherit }. In a VS Code webview iframe, height: stretch
+         computes to a pixel value at first paint and body { height: inherit }
+         freezes at that pixel value — so vertical panel resizes never propagate
+         to flex children (clientHeight stays frozen). height: 100% on html is
+         relative to the iframe viewport and re-evaluates on every resize. */
+      html { height: 100% !important; }
+      body { height: 100% !important; }
+    </style>
   </head>
   <body class="component-container-body" data-ct-panel="${kind}">
     <div id="context-menu-container" style="display: none;"></div>
     <div id="ct-panel-root" class="component-container active-state"></div>
     <script src="${panelJs}"></script>
+    <script>
+      // The CSS fix above lets the flex chain propagate the new viewport height
+      // to .eventLog-scroll-body and other scrollers. The ResizeObserver that
+      // watchPane (pane_measure_dom.nim) attaches to the scroller will then fire
+      // naturally. This scroll-event dispatch is a belt-and-suspenders fallback
+      // for any scroller whose ResizeObserver still misses a resize tick.
+      (function() {
+        var SCROLLER_SELECTORS = [
+          '.eventLog-scroll-body',
+          '.local-calltrace-view',
+          '.value-components-container',
+          '.trace-log-table-body',
+          '.request-table-body',
+          'pre'
+        ].join(', ');
+        function triggerScrollers() {
+          document.querySelectorAll(SCROLLER_SELECTORS).forEach(function(el) {
+            el.dispatchEvent(new Event('scroll'));
+          });
+        }
+        new ResizeObserver(triggerScrollers).observe(document.documentElement);
+        window.addEventListener('resize', triggerScrollers);
+      })();
+    </script>
   </body>
 </html>
 `;

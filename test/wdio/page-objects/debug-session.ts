@@ -19,6 +19,14 @@ export interface StoppedLocation {
   line: number // 1-based
 }
 
+/** A stop as the debugger reports it: location plus innermost frame name. */
+export interface StoppedFrame extends StoppedLocation {
+  /** 1-based column of the stop, as the innermost DAP stack frame reports it. */
+  column: number
+  /** Name of the innermost DAP stack frame (the function stopped in). */
+  frame: string
+}
+
 export class DebugSession {
   /** Start a CodeTracer debug session and wait for it to be active. */
   async start(traceFolder: string): Promise<boolean> {
@@ -124,6 +132,34 @@ export class DebugSession {
     })
   }
 
+  /**
+   * The stop the debugger reports: source path, 1-based line and column, and
+   * name of the innermost DAP stack frame of the first thread.
+   *
+   * Unlike `currentLocation()`, this never falls back to the editor cursor,
+   * so a spec that asserts where a navigation stopped checks what the
+   * debugger says rather than what the editor last showed. Throws when the
+   * `threads` or `stackTrace` request fails or reports no frame.
+   */
+  async currentStop(): Promise<StoppedFrame> {
+    const threads = await dap.getThreads()
+    const threadId = threads.ok ? threads.data?.threads?.[0]?.id : undefined
+    if (typeof threadId !== 'number') {
+      throw new Error(`Threads request returned no thread: ${threads.error ?? JSON.stringify(threads.data)}`)
+    }
+    const trace = await dap.dapRequest('stackTrace', { threadId, startFrame: 0, levels: 1 })
+    const frame = trace.ok ? trace.data?.stackFrames?.[0] : undefined
+    if (!frame || typeof frame.line !== 'number') {
+      throw new Error(`StackTrace returned no frame: ${trace.error ?? JSON.stringify(trace.data)}`)
+    }
+    return {
+      file: String(frame.source?.path ?? ''),
+      line: frame.line,
+      column: typeof frame.column === 'number' ? frame.column : 0,
+      frame: String(frame.name ?? ''),
+    }
+  }
+
   // ---- Step operations ----
 
   /** Re-show a source-shape editor so VS Code's DAP integration can
@@ -181,6 +217,19 @@ export class DebugSession {
     await dap.stepOut()
     await browser.pause(settleMs)
     return this.currentLocation()
+  }
+
+  /** Jump to a call-trace row (`ct/calltrace-jump`, see
+   *  `dap.calltraceJump`) and return the DAP response and where the session
+   *  stopped. */
+  async calltraceJump(
+    location: Record<string, unknown>,
+    settleMs = 2000,
+  ): Promise<{ result: dap.DapResult; location: StoppedLocation }> {
+    await this.ensureSourceEditorShown()
+    const result = await dap.calltraceJump(location)
+    await browser.pause(settleMs)
+    return { result, location: await this.currentLocation() }
   }
 
   /** Continue execution and wait for the debugger to stop again. */
@@ -314,26 +363,4 @@ export class DebugSession {
   async loadFlow(flowMode?: number) { return dap.loadFlow(flowMode) }
   async loadTerminal() { return dap.loadTerminal() }
   async searchCalltrace(query: string) { return dap.searchCalltrace(query) }
-
-  /** Move to the first call of ``functionName``: search the call trace for
-   * it and jump to the call it finds, as the Call Trace's search and a click
-   * on its result do. Returns the location the move stopped at.
-   */
-  async jumpToCall(functionName: string, settleMs = 2000): Promise<StoppedLocation> {
-    const search = await dap.searchCalltrace(functionName)
-    if (!search.ok) {
-      throw new Error(`ct/search-calltrace for ${functionName} failed: ${search.error}`)
-    }
-    const call = search.data?.calls?.[0]
-    if (!call?.location) {
-      throw new Error(`ct/search-calltrace found no call of ${functionName}: ${JSON.stringify(search.data).slice(0, 500)}`)
-    }
-    await this.ensureSourceEditorShown()
-    const jump = await dap.calltraceJump(call.location)
-    if (!jump.ok) {
-      throw new Error(`ct/calltrace-jump to ${functionName} failed: ${jump.error}`)
-    }
-    await browser.pause(settleMs)
-    return this.currentLocation()
-  }
 }

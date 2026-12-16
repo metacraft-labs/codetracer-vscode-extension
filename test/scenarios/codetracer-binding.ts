@@ -8,7 +8,9 @@
 //
 //   * `launch`: VS Code with this extension, started through VS Code's
 //     WebDriver service (wdio-vscode-service), on a workspace and user
-//     settings of the run's own;
+//     settings of the run's own, through the repository's VS Code launcher
+//     (test/wdio/helpers/run-vscode.cjs) rather than the service's, which
+//     ends VS Code once it has logged 1 MiB;
 //   * the stages: recordings are made through the pack's one stage
 //     implementation (`ct-scenario-stage`, the Nim code every CodeTracer
 //     binding runs); `open-recording` then starts VS Code, starts a
@@ -21,7 +23,8 @@
 //   * the conditions it can detect (`replay-idle`);
 //   * the binding resolver: the chord VS Code binds to an operation is the
 //     one this extension contributes (package.json `contributes.keybindings`)
-//     for the command that performs it; with none, `null`.
+//     for the command that performs it, or VS Code's own default key for one
+//     of its debug commands (F10, F11, Shift+F11, F5); with none, `null`.
 //
 // Input never goes through here: the arm delivers it as W3C WebDriver Actions
 // (real key, pointer and wheel input), and its lint refuses script injection
@@ -35,6 +38,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { remote } from "webdriverio";
+// CommonJS (it is shared with the WDIO suite, see the file), so it is imported whole.
+import vscodeLauncher from "../wdio/helpers/vscode-launcher.cjs";
 
 // The arm's stdout is the runner's protocol channel: what the WebDriver
 // libraries log goes to stderr, and only errors.
@@ -124,6 +129,18 @@ const ROLES: Record<string, { affordances: string[]; properties: string[] }> = {
   option: { affordances: ["click"], properties: ["label", "selected"] },
   "context-menu": { affordances: [], properties: ["count"] },
   "menu-item": { affordances: ["click"], properties: ["label", "enabled", "shortcut"] },
+  // The window's CodeTracer debug sessions: VS Code's debug toolbar, with
+  // the session picker it shows once there are two or more.
+  "session-strip": { affordances: [], properties: ["count", "active"] },
+  "session-tab": { affordances: [], properties: ["title", "active"] },
+  "low-level-code": {
+    affordances: ["click", "focusable"],
+    properties: ["count", "sync", "stepping", "address", "focused", "pointer", "pointer-index", "error",
+                 "font-family"],
+  },
+  instruction: { affordances: ["click", "context-click"],
+                 properties: ["offset", "name", "args", "source", "active", "executing", "focused"] },
+  "source-line": { affordances: [], properties: ["number", "active"] },
 };
 
 // --- the surface: the workbench ------------------------------------------------
@@ -191,6 +208,20 @@ function readWorkbench(): any {
       }, [["label", label]]));
     }
     root.children.push(tb);
+    // The debug sessions: one while the toolbar shows none to pick from;
+    // with two or more, VS Code's session picker in the toolbar lists them
+    // (its select box), the one shown selected.
+    const picker = debugBar.querySelector("select.monaco-select-box") as HTMLSelectElement | null;
+    const options = picker && vis(picker) ? Array.from(picker.options) : [];
+    const strip = node("session-strip", picker && vis(picker) ? picker : debugBar, {
+      count: options.length > 0 ? options.length : 1,
+      active: options.length > 0 ? (picker!.selectedOptions[0]?.textContent ?? "").trim() : "",
+    });
+    for (const o of options) {
+      const title = (o.textContent ?? "").trim();
+      strip.children.push({ ...node("session-tab", picker, { title, active: o.selected }, [["title", title]]) });
+    }
+    root.children.push(strip);
   }
 
   // editors: the text editor each group shows; its file is the group's active tab
@@ -492,6 +523,77 @@ function readPanel(): any {
       out.push(oc);
     }
   }
+  if (panel === "lowLevelCode") {
+    // The Low Level Code panel (views/isonim_low_level_code_view.nim): the
+    // header's statements, then the listing's rows — a source line, then
+    // the instructions generated from it.
+    const llc = document.querySelector(".low-level-code") as HTMLElement | null;
+    if (llc) {
+      const stepping = llc.querySelector(".low-level-code-stepping") as HTMLElement | null;
+      const v = node("low-level-code", llc, {
+        count: 0, focused,
+        sync: text(llc.querySelector(".low-level-code-sync")),
+        stepping: text(stepping),
+        address: text(llc.querySelector(".low-level-code-address")),
+        error: text(llc.querySelector(".low-level-code-error")),
+        pointer: "", "pointer-index": -1,
+      });
+      Object.assign(v, whole);
+      // What a user sees, not the whole listing: a generated C listing runs
+      // to thousands of rows. Past `ALL_ROWS` rows only those within a screen
+      // of the view are read, and the marked and executing rows wherever
+      // they are; `count` still counts every instruction.
+      const ALL_ROWS = 300;
+      const rows = Array.from(llc.querySelectorAll(".low-level-code-instructions > div")) as HTMLElement[];
+      const margin = Math.max(window.innerHeight, 200);
+      const windowed = rows.length > ALL_ROWS;
+      const focusedEl = document.activeElement;
+      for (const row of rows) {
+        if (windowed && !row.classList.contains("active-instruction") &&
+            !row.classList.contains("execution-pointer") &&
+            !row.classList.contains("active-source-line")) {
+          const r = row.getBoundingClientRect();
+          if (r.bottom < -margin || r.top > window.innerHeight + margin) continue;
+        }
+        if (row.classList.contains("low-level-code-source-line")) {
+          const n = parseInt(text(row.querySelector(".low-level-code-source-line-number")), 10) || 0;
+          v.children.push(node("source-line", row, { number: n, active: row.classList.contains("active-source-line") },
+                               [["number", String(n)]]));
+        } else if (row.classList.contains("low-level-code-instruction")) {
+          const offset = text(row.querySelector(".low-level-code-instruction-offset"));
+          v.children.push(node("instruction", row, {
+            offset, name: text(row.querySelector(".low-level-code-instruction-name")),
+            args: text(row.querySelector(".low-level-code-instruction-args")),
+            source: text(row.querySelector(".low-level-code-instruction-source")),
+            active: row.classList.contains("active-instruction"),
+            executing: row.classList.contains("execution-pointer"),
+            focused: !!focusedEl && (row === focusedEl || row.contains(focusedEl)),
+          }, [["offset", offset]]));
+        }
+      }
+      v.props.count = llc.querySelectorAll(".low-level-code-instructions > .low-level-code-instruction").length;
+      // The face the rows are drawn in, as LOADED: the stylesheet's family
+      // names a face whose files may be missing (the extension's media built
+      // without codetracer's design system), and the text is then in the
+      // browser's default font while the declared family still reads right.
+      const sample = (llc.querySelector(".low-level-code-instruction-name") as HTMLElement | null) ?? llc;
+      const declared = getComputedStyle(sample).fontFamily.split(",")[0].trim().replace(/["']/g, "");
+      const loaded = Array.from(document.fonts).some((f) =>
+        f.family.replace(/["']/g, "") === declared && f.status === "loaded");
+      v.props["font-family"] = loaded ? declared : "fallback";
+      const pointer = llc.querySelector(".low-level-code-instruction.execution-pointer") as HTMLElement | null;
+      v.props.pointer = text(pointer?.querySelector(".low-level-code-instruction-offset"));
+      v.props["pointer-index"] = v.children.filter((c: any) => c.role === "instruction")
+        .findIndex((c: any) => c.props.executing);
+      const centre = (el: HTMLElement) => {
+        const r = el.getBoundingClientRect();
+        return { x: r.left + Math.min(r.width / 2, 40), y: r.top + r.height / 2 };
+      };
+      v.anchors = { ...(stepping && vis(stepping) ? { header: centre(stepping) } : {}),
+                    ...(pointer && vis(pointer) ? { pointer: centre(pointer) } : {}) };
+      out.push(v);
+    }
+  }
   return { panel, nodes: out };
 }
 
@@ -559,6 +661,14 @@ async function readSurface(ctx: Ctx): Promise<Node> {
       const inner = await enterContentFrame(b, host);
       if (!inner) continue;
       const got: any = await b.execute(readPanel);
+      if (process.env.CT_SCENARIO_TIMING) {
+        for (const n of got.nodes as Node[]) {
+          if (n.role !== "low-level-code") continue;
+          const marked = n.children.filter((c) => c.props.active || c.props.executing)
+            .map((c) => `${c.props.offset}${c.props.active ? "*" : ""}${c.props.executing ? ">" : ""} ${String(c.props.name).slice(0, 30)}`);
+          console.error(`[llc] ${new Date().toISOString()} count=${n.props.count} read=${n.children.length} marked=${JSON.stringify(marked.slice(0, 4))}`);
+        }
+      }
       for (const n of got.nodes as Node[]) {
         shift(n, f.x + f.cl + inner.x, f.y + f.ct + inner.y);
         root.children.push(n);
@@ -696,6 +806,9 @@ export async function launch(opts: { width?: number; height?: number }): Promise
   await new service.launcher({ cachePath }).onPrepare({}, [caps]);
   const worker = new service.default({}, caps);
   await worker.beforeSession({}, caps);
+  // The service's own VS Code launcher ends VS Code once it has logged 1 MiB;
+  // start it through the repository's, which passes its output through.
+  vscodeLauncher.useRepoVSCodeLauncher(caps);
   const browser: any = await remote({
     logLevel: "error",
     connectionRetryTimeout: 180_000,
@@ -734,6 +847,7 @@ const PANES: Record<string, { command: string; kind: string; title: string }> = 
   scratchpad: { command: "ct-vscode.openScratchpad", kind: "scratchpad", title: "Scratchpad" },
   requests: { command: "ct-vscode.openRequests", kind: "requestPanel", title: "Requests" },
   "terminal-output": { command: "ct-vscode.openTerminalOutput", kind: "terminalOutput", title: "Terminal" },
+  "low-level-code": { command: "ct-vscode.openLowLevelCode", kind: "lowLevelCode", title: "Low Level Code" },
 };
 
 async function waitFor<T>(what: string, f: () => Promise<T | undefined | false>, timeoutMs: number): Promise<T> {
@@ -788,7 +902,11 @@ async function openRecording(ctx: Ctx, launched: any, args: Record<string, unkno
   await waitFor("the workbench did not draw", async () => (await b.$(".monaco-workbench")).isExisting(), 120_000);
 
   const folder: string = launched.recording;
-  const isRr = fs.existsSync(path.join(folder, "rr"));
+  // A native recording replays through the replay worker: an rr one (its
+  // `rr/` folder) and an MCR one (its `trace.ct` with the MCR replay's
+  // sidecars beside it), which the worker hands to `ct-mcr debugserver`.
+  const isRr = fs.existsSync(path.join(folder, "rr")) ||
+    ["trace.ct.bootstrap_mode", "trace.ct.syncregions"].some((f) => fs.existsSync(path.join(folder, f)));
   await waitFor("the extension did not activate", () => b.executeWorkbench(async (vscode: any) => {
     const ext = vscode.extensions.getExtension("metacraft-labs.ct-vscode");
     if (!ext) return false;
@@ -823,10 +941,17 @@ async function openRecording(ctx: Ctx, launched: any, args: Record<string, unkno
     const s = vscode.debug.activeDebugSession;
     const threads = await s.customRequest("threads");
     const trace = await s.customRequest("stackTrace", { threadId: threads.threads[0].id, startFrame: 0, levels: 1 });
-    const file = trace?.stackFrames?.[0]?.source?.path;
+    const frame = trace?.stackFrames?.[0];
+    const file = frame?.source?.path;
     if (!file) return;
     const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(file));
-    await vscode.window.showTextDocument(doc, { preview: false, preserveFocus: false, viewColumn: 1 });
+    // at the stop's line: VS Code reveals the stop in the editor IT opened,
+    // which is not this one when the stage opened the file first
+    const line = Math.max(0, (frame.line ?? 1) - 1);
+    await vscode.window.showTextDocument(doc, {
+      preview: false, preserveFocus: false, viewColumn: 1,
+      selection: new vscode.Range(line, 0, line, 0),
+    });
   });
   await showStop();
   phase("replay stopped");
@@ -867,11 +992,83 @@ async function openRecording(ctx: Ctx, launched: any, args: Record<string, unkno
     const front = !last || last.activeTab?.label === all[all.length - 1].title;
     return misplaced.length === 0 && front;
   }, wanted);
-  await waitFor(`the panels ${panes.join(", ")} did not open beside the source`, arrange, 60_000);
+  // `layout: split`: every panel in view at once, as the desktop shows its
+  // panes — the first beside the source, each next one in a group of its own
+  // below the one before.
+  const split = async () => b.executeWorkbench(async (vscode: any, all: Array<{ command: string; title: string }>) => {
+    const exec = (c: string, ...a: unknown[]) => vscode.commands.executeCommand(c, ...a);
+    const groupOf = (title: string) => vscode.window.tabGroups.all.find((g: any) => g.tabs.some((t: any) => t.label === title));
+    const nth = ["First", "Second", "Third", "Fourth", "Fifth", "Sixth", "Seventh", "Eighth"];
+    const activate = async (title: string) => {
+      const g = groupOf(title);
+      if (!g || g.viewColumn > nth.length) return;
+      await exec(`workbench.action.focus${nth[g.viewColumn - 1]}EditorGroup`);
+      await exec("workbench.action.openEditorAtIndex", g.tabs.findIndex((t: any) => t.label === title));
+    };
+    const alone = (title: string) => {
+      const g = groupOf(title);
+      return !!g && g.viewColumn !== 1 && g.tabs.length === 1;
+    };
+    for (const [i, p] of all.entries()) {
+      if (alone(p.title)) continue;
+      if (!groupOf(p.title)) await exec(p.command);
+      await activate(p.title);
+      if (i === 0) {
+        await exec("workbench.action.moveEditorToRightGroup");
+      } else {
+        // into the group of the panel before it (the last one), then below it
+        if (groupOf(p.title) !== groupOf(all[i - 1].title)) {
+          await exec("workbench.action.moveEditorToLastGroup");
+          await activate(p.title);
+        }
+        await exec("workbench.action.moveEditorToBelowGroup");
+      }
+    }
+    return all.every((p) => alone(p.title));
+  }, wanted);
+  await waitFor(`the panels ${panes.join(", ")} did not open beside the source`,
+    args.layout === "split" ? split : arrange, 60_000);
   phase("panes open");
+  // VS Code's start-up notices ("Extension host did not start in 10
+  // seconds…" on a loaded host) would sit over the window for the whole
+  // run: dismissed, as a user dismisses them before starting.
+  await b.executeWorkbench(async (vscode: any) => {
+    await vscode.commands.executeCommand("notifications.clearAll");
+  });
   // the keyboard in the source, where a user starts
   await showStop();
-  await waitFor("the stop is not drawn in an editor", () => binding.condition(ctx, "replay-idle"), 60_000);
+  try {
+    await waitFor("the stop is not drawn in an editor", () => binding.condition(ctx, "replay-idle"), 60_000);
+  } catch (e) {
+    await debugDump(ctx, "open-recording");
+    throw e;
+  }
+}
+
+/** CT_SCENARIO_DEBUG_DIR: a failed stage leaves a screenshot and the
+ *  workbench's debug state there (a stage has no recording of its own). */
+async function debugDump(ctx: Ctx, what: string): Promise<void> {
+  const dir = process.env.CT_SCENARIO_DEBUG_DIR;
+  if (!dir || !ctx.browser) return;
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    const stamp = `${what}-${Date.now()}`;
+    await ctx.browser.switchToFrame(null);
+    await ctx.browser.saveScreenshot(path.join(dir, `${stamp}.png`));
+    const state = await ctx.browser.executeWorkbench(async (vscode: any) => {
+      const s = vscode.debug.activeDebugSession;
+      let threads: unknown, frames: unknown;
+      try { threads = s && await s.customRequest("threads"); } catch (e) { threads = String(e); }
+      try {
+        frames = s && await s.customRequest("stackTrace", { threadId: (threads as any)?.threads?.[0]?.id ?? 1, startFrame: 0, levels: 3 });
+      } catch (e) { frames = String(e); }
+      return { session: s?.name, threads, frames,
+               editors: vscode.window.visibleTextEditors.map((e: any) => e.document.uri.fsPath) };
+    });
+    fs.writeFileSync(path.join(dir, `${stamp}.json`), JSON.stringify(state, null, 1));
+  } catch (e) {
+    fs.writeFileSync(path.join(dir, `${what}-dump-failed.txt`), String(e));
+  }
 }
 
 // --- the binding ------------------------------------------------------------------
@@ -883,6 +1080,28 @@ const OPERATIONS: Record<string, string> = {
   "scratchpad.add-value": "ct-vscode.addToScratchpad",
   "history.back": "ct-vscode.historyBack",
   "history.forward": "ct-vscode.historyForward",
+  // the debugger's moves are VS Code's own commands on the debug session
+  "debugger.step-over": "workbench.action.debug.stepOver",
+  "debugger.step-into": "workbench.action.debug.stepInto",
+  "debugger.step-out": "workbench.action.debug.stepOut",
+  "debugger.continue": "workbench.action.debug.continue",
+  "debugger.reverse-step-over": "workbench.action.debug.stepBack",
+  // Nim's compile-time code, traced from the caret (a debug session of its own)
+  "editor.trace-macro-at-cursor": "ct-vscode.traceMacroAtCursor",
+  "editor.trace-static-block-at-cursor": "ct-vscode.traceStaticBlockAtCursor",
+  // the Low Level Code panel
+  "view.generated-c-source": "ct-vscode.viewGeneratedCSource",
+  "view.disassembly": "ct-vscode.viewDisassembly",
+  "view.low-level-code": "ct-vscode.openLowLevelCode",
+};
+
+/** VS Code's own default keybindings for the commands above that the
+ *  extension does not contribute a key for (VS Code's `Run` menu shows them). */
+const BUILTIN_KEYS: Record<string, string> = {
+  "workbench.action.debug.stepOver": "f10",
+  "workbench.action.debug.stepInto": "f11",
+  "workbench.action.debug.stepOut": "shift+f11",
+  "workbench.action.debug.continue": "f5",
 };
 
 /** VS Code's key spelling (`ctrl+shift+o`, `cmd+k cmd+t`) in the format's. */
@@ -924,6 +1143,10 @@ function stopChildrenOnExit(): void {
   }
 }
 
+/** How soon after the previous answer a call counts as the same observation's. */
+const REUSE_MS = 15;
+let lastRead: { tree: Node; answeredAt: number } | undefined;
+
 const binding = {
   name: "codetracer-vscode",
   roles: ROLES,
@@ -953,7 +1176,24 @@ const binding = {
   },
 
   async surface(ctx: Ctx): Promise<Node> {
-    return await readSurface(ctx);
+    // ONE READ FOR A RUN OF BACK-TO-BACK CALLS. The runner locates every
+    // child of a role and reads each (an `instruction` predicate over a
+    // listing of a few hundred rows is several hundred calls), and the arm
+    // reads the whole surface for each; one read of VS Code descends into
+    // every panel's webview and takes seconds on a loaded host, so one
+    // observation of the Low Level Code panel took 15 minutes. A call that
+    // arrives within `REUSE_MS` of the previous call's answer is answered
+    // with the same read: such calls are one observation's. Anything
+    // separated by a pause — the runner's poll interval (25 ms), the arm's
+    // settle reads (60 ms apart), an input — reads the window again.
+    const now = Date.now();
+    if (lastRead && now - lastRead.answeredAt < REUSE_MS) {
+      lastRead.answeredAt = now;
+      return lastRead.tree;
+    }
+    const tree = await readSurface(ctx);
+    lastRead = { tree, answeredAt: Date.now() };
+    return tree;
   },
 
   async condition(ctx: Ctx, name: string): Promise<boolean | undefined> {
@@ -979,17 +1219,23 @@ const binding = {
     if (!command) return null;
     const pkg = JSON.parse(fs.readFileSync(path.join(extRoot, "package.json"), "utf-8"));
     const kb = (pkg.contributes?.keybindings ?? []).find((k: any) => k.command === command);
-    if (!kb) return null;
+    if (!kb) return BUILTIN_KEYS[command] ? formatChord(BUILTIN_KEYS[command]) : null;
     const key = process.platform === "darwin" ? (kb.mac ?? kb.key)
       : process.platform === "win32" ? (kb.win ?? kb.key) : (kb.linux ?? kb.key);
     return key ? formatChord(key) : null;
   },
 
   async anchor(_ctx: Ctx, n: any, anchor: string): Promise<{ x: number; y: number } | undefined> {
+    // a call's name: the row's geometry is its `.call-text`, the name a
+    // press on which goes to the call
+    if (anchor === "name" && n.role === "call") return { x: n.x + Math.min(12, n.w / 2), y: n.y + n.h / 2 };
     const a = n.anchors;
     if (!a) return undefined;
     if (anchor === "gutter") return a.gutter;
     if (anchor === "expander") return a.expander;
+    // the Low Level Code panel's header (its stepping note): a press there
+    // focuses the listing and moves nothing; `pointer`, the executing row
+    if (anchor === "header" || anchor === "pointer") return a[anchor];
     // the caret goes to the nearer edge of a character: a point in its first
     // third puts it before the character
     if (anchor === "text-start") return { x: a.textLeft + (a.firstChar + 0.3) * a.charWidth, y: a.midY };
