@@ -287,9 +287,13 @@ jobs:
             codetracer-python-recorder
             codetracer-js-recorder
             codetracer-wasm-instrumenter
+            codetracer-wasm-recorder
             codetracer-beam-recorder
             codetracer-native-recorder
             nim-stackable-hooks
+            io-mon
+            nim-shm-gset
+            nim-cli-spec
             codetracer-visual-replay
             isonim
             isonim-tui
@@ -326,6 +330,14 @@ jobs:
       #   (ct_interpose/config.nims reads ../nim-stackable-hooks/src,
       #   ct_cli/config.nims ../codetracer-visual-replay/src);
       #   prepare-wdio-codetracer-bin.sh builds ct-mcr there.
+      # - io-mon, nim-shm-gset and nim-cli-spec: io-mon and the libraries it
+      #   builds on besides nim-stackable-hooks. Because nim-stackable-hooks is
+      #   a checkout here, `repro exec ../codetracer` resolves
+      #   STACKABLE_HOOKS_SRC to it, and reprobuild compiles a recipe provider
+      #   only when io-mon and all of its libraries come from one side
+      #   (otherwise: "refusing to compile one package against a library from
+      #   another revision set: IO_MON_SRC ..."). Cloning the four at their
+      #   lock pins puts all of them on the workspace's side.
       # - isonim, isonim-tui and nim-everywhere: Nim sources codetracer's
       #   config.nims puts on the path from ../<name>/src, which `just build`
       #   below imports when it compiles the panel, host and middleware
@@ -351,6 +363,10 @@ jobs:
       #   (account-balance-with-wasm) records with. "Verify value-origin
       #   fixture prerequisites" builds the three through codetracer's
       #   scripts/provision-cross-process-recording.sh.
+      # - codetracer-wasm-recorder: codetracer-wasm-instrumenter's recipe reads
+      #   ../codetracer-wasm-recorder/flake.lock at compile time
+      #   (fixture_sdk_tools.nim), so `repro exec ../codetracer`, which
+      #   develops the instrumenter checkout above, cannot compile without it.
       # - reprobuild-packages: codetracer's repro.nim imports recipes from
       #   ../reprobuild-packages, so `repro exec .` in ../codetracer (the
       #   value-origin regenerators prepare-wdio-fixtures.sh runs there) cannot
