@@ -1,5 +1,4 @@
 /// <reference path="../vscode.proposed.editorInsets.d.ts" />
-import "./window-shim";
 import * as vscode from "vscode";
 import {
   initPanels,
@@ -7,24 +6,26 @@ import {
   disposeCommands,
   addTracepoint,
   addLoopPosition,
-  forwardToEmbeddedPanels,
-  _testRegisterPanelOverride,
-  PostMessageTarget,
+  openPanel,
+  registerPanelCommands,
+  registerPanelSerializers,
 } from "./initPanels";
+import * as sessionHost from "./sessionHost";
+import { traceNimAtCaret } from "./nimTrace";
+import { activePanels } from "./panelManager";
 import { MarketingListener, makeVsCodeDispatcher, DEFAULT_MARKETING_PORT } from "./marketing_listener";
+import { CollabManager } from "./collabManager";
+import type { CollabStateSnapshot } from "./collabClient";
 import * as utils from "./utils";
 import * as os from "os";
 import * as fs from "fs";
 import { access, readFile, readdir, stat } from "fs/promises";
 import * as path from 'path';
-import { readCtfsMetaDat } from "./ctfs";
+import { readCtfsTrace } from "./ctfs";
 import {
   DapVsCodeApi,
-  setupVsCodeExtensionViewsApi,
   newDapVsCodeApi,
-  setupMiddlewareApis,
   ctSourceLineJump,
-  ctAddToScratchpad,
   CtJumpBehaviour,
   LoadMode,
   getRecentTraces,
@@ -32,23 +33,21 @@ import {
   getTransactionTrace,
   getCurrentTrace,
   getFlowList,
-  receive,
-  computeFlowInsetData,
   TraceInfo,
   TransactionInfo,
-  MediatorWithSubscribers,
 } from "./ct_vscode.js";
 
-const tracepointInsets = new Map<number, vscode.WebviewEditorInset>();
+let extensionContext: vscode.ExtensionContext | undefined;
+let collabManager: CollabManager | undefined;
+let hostWired = false;
 let flowInsetPath: string | undefined;
 const flowInsets = new Map<number, vscode.WebviewEditorInset>();
-let lastFlowLocation: unknown | undefined;
 let ctStarted = false;
 let adapterFactoryDisposable: vscode.Disposable | undefined;
 let pendingLaunchPanels = false;
 let panelsInitialized = false;
 
-// CtEventKind values are defined in libs/codetracer/src/common/ct_event.nim.
+// CtEventKind values are defined in codetracer's src/common/ct_event.nim.
 // IMPORTANT: Keep these in sync with the Nim enum. CtUpdateExpansion (64) and
 // CtUpdateExpansionResponse (65) were added after this file was originally written,
 // shifting InternalLastCompleteMove from 64 to 66.
@@ -59,57 +58,15 @@ const enum CtEventKind {
   InternalLastCompleteMove = 66,
 }
 
-const enum CtFlowMode {
-  Call = 0,
-  Diff = 1,
-}
-
 const FLOW_DECORATION_MAX_VALUES_PER_LINE = 10;
 const FLOW_DECORATION_MAX_TEXT_LENGTH = 180;
 
-type FlowValueMap = Record<string, any>;
-type FlowLineValue = { line: number; text: string };
-type FlowLoopSlider = {
-  line: number;
-  loopId: number;
-  activeIteration: number;
-  locationInside?: boolean;
-};
-type FlowInsetData = {
-  lineValues?: FlowLineValue[];
-  loopSliders?: FlowLoopSlider[];
-};
-
-interface FlowStep {
-  position?: number;
-  stepCount?: number;
-  exprOrder?: string[];
-  beforeValues?: FlowValueMap;
-  afterValues?: FlowValueMap;
-}
-
-interface FlowViewUpdate {
-  location?: { highLevelPath?: string; path?: string };
-  steps?: FlowStep[];
-  renderValueGroups?: any[][];
-}
-
-interface FlowUpdate {
-  location?: { highLevelPath?: string; path?: string };
-  viewUpdates?: Array<FlowViewUpdate | null | undefined> | Record<string, FlowViewUpdate | null | undefined>;
-  error?: boolean;
-}
-
-interface CtLoadFlowArguments {
-  flowMode: CtFlowMode;
-  location: unknown;
-}
+type FlowLineValue = sessionHost.FlowLine;
+type FlowLoopSlider = sessionHost.FlowLoop;
 
 let flowDecorationType: vscode.TextEditorDecorationType | undefined;
 const flowLineValuesByPath = new Map<string, FlowLineValue[]>();
 const flowLoopSlidersByPath = new Map<string, FlowLoopSlider[]>();
-let internalLastCompleteMoveHandlerRegistered = false;
-let lastFlowLocationKey: string | undefined;
 
 interface TraceMetadata {
   workdir?: string;
@@ -141,80 +98,12 @@ function normalizeFlowPath(rawPath?: string): string | undefined {
   return path.normalize(rawPath);
 }
 
-function getFlowLocationKey(location: unknown): string | undefined {
-  if (!location || typeof location !== "object") {
-    return undefined;
-  }
-
-  const key = (location as { key?: unknown }).key;
-  return typeof key === "string" && key.length > 0 ? key : undefined;
-}
-
 function sanitizeDecorationText(text: string): string {
   const trimmed = text.replace(/\s+/g, " ").trim();
   if (trimmed.length <= FLOW_DECORATION_MAX_TEXT_LENGTH) {
     return trimmed;
   }
   return `${trimmed.slice(0, FLOW_DECORATION_MAX_TEXT_LENGTH - 3)}...`;
-}
-
-function resolveFlowViewUpdates(update: FlowUpdate): FlowViewUpdate[] {
-  const viewUpdates = update.viewUpdates;
-  if (Array.isArray(viewUpdates)) {
-    return viewUpdates.filter((item): item is FlowViewUpdate => Boolean(item));
-  }
-  if (viewUpdates && typeof viewUpdates === "object") {
-    const values = Object.values(viewUpdates);
-    return values.filter((item): item is FlowViewUpdate => Boolean(item));
-  }
-  return [];
-}
-
-function updateFlowValuesCache(update: FlowUpdate): void {
-  if (!update || update.error) {
-    return;
-  }
-
-  const viewUpdate = resolveFlowViewUpdates(update)[0];
-  if (!viewUpdate) {
-    return;
-  }
-
-  const pathKey = normalizeFlowPath(
-    viewUpdate.location?.highLevelPath ??
-    viewUpdate.location?.path ??
-    update.location?.highLevelPath ??
-    update.location?.path
-  );
-  if (!pathKey) {
-    return;
-  }
-
-  let sourceLines: string[] = [];
-  try {
-    sourceLines = fs.readFileSync(pathKey, "utf8").split(/\r?\n/);
-  } catch {
-    return;
-  }
-
-  const insetData = computeFlowInsetData(
-    update,
-    sourceLines,
-    FLOW_DECORATION_MAX_VALUES_PER_LINE
-  ) as FlowInsetData | undefined;
-  const lineValues = insetData?.lineValues;
-  if (!Array.isArray(lineValues) || lineValues.length === 0) {
-    flowLineValuesByPath.delete(pathKey);
-  } else {
-    flowLineValuesByPath.set(pathKey, lineValues);
-  }
-
-  const loopSliders = insetData?.loopSliders;
-  if (!Array.isArray(loopSliders) || loopSliders.length === 0) {
-    flowLoopSlidersByPath.delete(pathKey);
-  } else {
-    flowLoopSlidersByPath.set(pathKey, loopSliders);
-  }
 }
 
 function applyFlowDecorationsForEditor(editor: vscode.TextEditor | undefined): void {
@@ -286,7 +175,6 @@ function clearFlowInset(): void {
 
 function syncFlowInsetForEditor(
   context: vscode.ExtensionContext,
-  viewsApi: MediatorWithSubscribers,
   editor: vscode.TextEditor | undefined
 ): void {
   if (!editor) {
@@ -322,106 +210,60 @@ function syncFlowInsetForEditor(
   }
 
   clearFlowInset();
-  const inset = addLoopPosition(context, viewsApi, editor, targetLine);
+  const inset = addLoopPosition(context, editor, targetLine);
   flowInsets.set(line, inset);
   flowInsetPath = pathKey;
-
-  // A new inset can miss the latest flow event while the webview initializes.
-  // Re-request flow from the last known debugger location right after inset creation.
-  if (lastFlowLocation) {
-    setTimeout(() => emitCtLoadFlow(viewsApi, lastFlowLocation), 0);
-    setTimeout(() => emitCtLoadFlow(viewsApi, lastFlowLocation), 60);
-  }
 }
 
-function emitCtLoadFlow(viewsApi: MediatorWithSubscribers, location: unknown): void {
-  // Avoid sending when the debug session is not ready (prevents customRequest undefined).
-  const session = vscode.debug.activeDebugSession;
-  if (!session || session.type !== "codetracer-debug" || typeof session.customRequest !== "function") {
-    return;
-  }
-  const args: CtLoadFlowArguments = {
-    flowMode: CtFlowMode.Call,
-    location,
-  };
-  receive(viewsApi, CtEventKind.CtLoadFlow, args, viewsApi.asSubscriber);
-}
-
-function registerFlowDecorationHandlers(
-  context: vscode.ExtensionContext,
-  dapApi: DapVsCodeApi,
-  viewsApi: MediatorWithSubscribers
-): void {
-  if (!Array.isArray(dapApi.handlers)) {
-    return;
-  }
-  if (!dapApi.handlers[CtEventKind.CtUpdatedFlow] || !dapApi.handlers[CtEventKind.CtCompleteMove]) {
-    return;
-  }
-
-  if (
-    !internalLastCompleteMoveHandlerRegistered &&
-    Array.isArray(viewsApi.handlers) &&
-    Array.isArray(viewsApi.handlers[CtEventKind.InternalLastCompleteMove])
-  ) {
-    viewsApi.handlers[CtEventKind.InternalLastCompleteMove].push((_kind: number, _value: unknown, _sub: unknown) => {
-      if (!lastFlowLocation) {
-        return;
+/**
+ * Draw the flow the host's session holds (`FlowVM`, fed by the stop loader):
+ * values after each line, and the loop control in an inset on the loop the
+ * debugger is in. Shared-DOM-Front-Ends D9: fed from the host's ViewModels,
+ * never computed here.
+ */
+function registerHostFlowDecorations(context: vscode.ExtensionContext): void {
+  sessionHost.onFlowLines((filePath, lines, loops) => {
+    flowLineValuesByPath.clear();
+    flowLoopSlidersByPath.clear();
+    const pathKey = normalizeFlowPath(filePath);
+    if (pathKey) {
+      if (lines.length > 0) {
+        flowLineValuesByPath.set(pathKey, lines.slice(0, 1000));
       }
-      emitCtLoadFlow(viewsApi, lastFlowLocation);
-      setTimeout(() => emitCtLoadFlow(viewsApi, lastFlowLocation), 50);
-    });
-    internalLastCompleteMoveHandlerRegistered = true;
-  }
-
-  // Track flow updates as they arrive from the DAP so we can decorate immediately.
-  dapApi.handlers[CtEventKind.CtUpdatedFlow].push((_kind: number, update: FlowUpdate, _sub: any) => {
-    lastFlowLocationKey = getFlowLocationKey(update?.location) ?? lastFlowLocationKey;
-    updateFlowValuesCache(update);
-    const activeEditor = vscode.window.activeTextEditor;
-    applyFlowDecorationsForEditor(activeEditor);
-    syncFlowInsetForEditor(context, viewsApi, activeEditor);
-  });
-
-  // Same-function moves should reuse the current flow shape; reloading on every step
-  // shrinks loop iteration metadata to the current position and resets the slider.
-  dapApi.handlers[CtEventKind.CtCompleteMove].push((_kind: number, response: { location?: unknown }) => {
-    if (response?.location) {
-      const nextLocationKey = getFlowLocationKey(response.location);
-      const shouldReloadFlow =
-        !nextLocationKey ||
-        !lastFlowLocationKey ||
-        nextLocationKey !== lastFlowLocationKey;
-
-      lastFlowLocation = response.location;
-      lastFlowLocationKey = nextLocationKey ?? lastFlowLocationKey;
-
-      if (shouldReloadFlow) {
-        emitCtLoadFlow(viewsApi, response.location);
+      if (loops.length > 0) {
+        flowLoopSlidersByPath.set(pathKey, loops);
       }
     }
+    for (const editor of vscode.window.visibleTextEditors) {
+      applyFlowDecorationsForEditor(editor);
+    }
+    syncFlowInsetForEditor(context, vscode.window.activeTextEditor);
   });
 }
 
-// Value Origin Tracking (M6, spec §8.2) — message commands used by the
-// extension → embedded-webview post-message bridge. These constants are
-// shared between the command handler and the DAP-event forwarder so the
-// embedded panels can route them through one router on their side.
-//
-// `SHOW_VALUE_ORIGIN_COMMAND` is what `ct-vscode.showValueOrigin` emits;
-// the embedded `StateVM.onShowOrigin` listens for it.
-//
-// `UPDATED_ORIGIN_CHAIN_EVENT` is the DAP event the db-backend emits as a
-// lazy continuation alongside the canonical `ct/originChain` response
-// (spec §5.2). The TypeScript side does not parse the body — it just
-// hands the entire event payload over to the embedded webview, which
-// already knows how to merge the update into `OriginChainVM`.
-const SHOW_VALUE_ORIGIN_COMMAND = "showValueOrigin";
-const UPDATED_ORIGIN_CHAIN_EVENT = "ct/updated-origin-chain";
+/**
+ * The expression an editor gesture names: the selected text when there is a
+ * selection, otherwise the word under the cursor; `""` when neither has text.
+ * Shared by "Add to Scratchpad" and "Show Value Origin".
+ */
+function editorExpression(editor: vscode.TextEditor): string {
+  const selection = editor.selection;
+  let expression = "";
+  if (!selection.isEmpty) {
+    expression = editor.document.getText(selection).trim();
+  }
+  if (expression.length === 0) {
+    const wordRange = editor.document.getWordRangeAtPosition(selection.active);
+    if (wordRange) {
+      expression = editor.document.getText(wordRange).trim();
+    }
+  }
+  return expression;
+}
 
 /**
  * Resolve the expression to query for "Show Value Origin" from the active
- * editor. Mirrors the heuristic used by `ct-vscode.addToScratchpad`:
+ * editor. Uses `editorExpression`, as `ct-vscode.addToScratchpad` does:
  *
  *   1. If the user has a non-empty selection, use the selected text verbatim
  *      (this is the path the `editor/context` menu entry takes when the
@@ -441,16 +283,7 @@ function resolveValueOriginExpression(
   }
 
   const selection = editor.selection;
-  let expression = "";
-  if (!selection.isEmpty) {
-    expression = editor.document.getText(selection).trim();
-  }
-  if (expression.length === 0) {
-    const wordRange = editor.document.getWordRangeAtPosition(selection.active);
-    if (wordRange) {
-      expression = editor.document.getText(wordRange).trim();
-    }
-  }
+  const expression = editorExpression(editor);
   if (expression.length === 0) {
     return undefined;
   }
@@ -524,11 +357,6 @@ type ValueOriginResolvedExpression = {
   location: { path: string; line: number; column: number };
 };
 
-function currentOriginStepId(): number {
-  const location = lastFlowLocation as { rrTicks?: unknown } | undefined;
-  return typeof location?.rrTicks === "number" ? location.rrTicks : -1;
-}
-
 function isResolvedValueOriginExpression(value: unknown): value is ValueOriginResolvedExpression {
   const candidate = value as ValueOriginResolvedExpression;
   return (
@@ -590,51 +418,21 @@ async function showValueOriginHandler(explicit?: unknown): Promise<number> {
   if (shouldUseInferredOriginExpression(editor, resolved)) {
     resolved = inferValueOriginExpressionFromLine(editor) ?? resolved;
   }
-  const message = {
-    command: SHOW_VALUE_ORIGIN_COMMAND,
-    value: resolved ?? { expression: "", location: null },
-  };
-  const delivered = forwardToEmbeddedPanels(message);
-  if (delivered === 0) {
+  // The host's session asks for the chain (`StateVM.onShowOrigin`) and the
+  // State pane shows it: the extension draws nothing of its own (spec §8.2).
+  const expression = resolved?.expression ?? "";
+  if (!sessionHost.showValueOrigin(expression)) {
     console.warn(
-      "[CodeTracer] ct-vscode.showValueOrigin: no embedded panels available; " +
-      "the message was not delivered. Start a CodeTracer debug session first."
+      "[CodeTracer] ct-vscode.showValueOrigin: no expression, or no CodeTracer " +
+      "debug session to ask. Start a CodeTracer debug session first."
     );
+    return 0;
   }
-
-  const session = vscode.debug.activeDebugSession;
-  if (session?.type === "codetracer-debug" && resolved?.expression) {
-    try {
-      const chain = await session.customRequest("ct/originChain", {
-        variableName: resolved.expression,
-        variable_name: resolved.expression,
-        variablePath: [],
-        variable_path: [],
-        frameId: -1,
-        frame_id: -1,
-        stepId: currentOriginStepId(),
-        step_id: currentOriginStepId(),
-        threadId: 0,
-        thread_id: 0,
-        maxHops: 16,
-        max_hops: 16,
-        lazy: false,
-        continuationToken: null,
-        continuation_token: null,
-        sessionId: "",
-        session_id: "",
-        classifySource: true,
-        classify_source: true,
-      });
-      forwardToEmbeddedPanels({
-        command: UPDATED_ORIGIN_CHAIN_EVENT,
-        value: chain,
-      });
-    } catch (err) {
-      console.warn("[CodeTracer] ct-vscode.showValueOrigin: ct/originChain failed:", err);
-    }
+  const context = extensionContext;
+  if (context) {
+    openPanel(context, "state");
   }
-  return delivered;
+  return 1;
 }
 
 /// Candidate file names for an executable, accounting for the Windows `.exe`
@@ -707,15 +505,8 @@ function getBackendBinPath(context: vscode.ExtensionContext): string {
   if (ctInPath) {
     return path.dirname(ctInPath);
   }
-  // Fallback: bundled layout (extension ships with libs/codetracer/)
-  return path.join(
-    context.extensionPath,
-    'libs',
-    'codetracer',
-    'src',
-    'build-debug',
-    'bin'
-  );
+  // Fallback: the replay backend `just build` puts beside the extension.
+  return path.join(context.extensionPath, 'backend');
 }
 
 /// Resolve the absolute path to the DAP replay server executable.
@@ -1078,15 +869,14 @@ async function recordTraceForWorkdir(
   );
 }
 
-async function initPanelsIfNeeded(context: vscode.ExtensionContext, viewsApi: MediatorWithSubscribers): Promise<void> {
+async function initPanelsIfNeeded(context: vscode.ExtensionContext): Promise<void> {
   if (panelsInitialized) {
     return;
   }
   // Mark initialised up-front so a second debug-session start while the
   // sequential panel creation is still in flight does not create panels twice.
   panelsInitialized = true;
-  const panels = await initPanels(context, viewsApi);
-  (vscode.window as any).panels = panels;
+  await initPanels(context);
 }
 
 async function loadFlow() {
@@ -1116,14 +906,19 @@ async function readTraceMetadata(traceFolder: string): Promise<TraceMetadata | u
 
 async function readTracePaths(traceFolder: string): Promise<string[]> {
   // Trace paths format: https://github.com/metacraft-labs/CodeTracer/blob/main/libs/runtime_tracing/docs/trace_json_spec.md
-  const pathsFile = path.join(traceFolder, "trace_paths.json");
-  try {
-    const raw = await readFile(pathsFile, "utf8");
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((entry) => typeof entry === "string") : [];
-  } catch {
-    return [];
+  for (const filename of ["trace_paths.json", "paths.json"]) {
+    const pathsFile = path.join(traceFolder, filename);
+    try {
+      const raw = await readFile(pathsFile, "utf8");
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return parsed.filter((entry) => typeof entry === "string");
+      }
+    } catch {
+      // try next filename
+    }
   }
+  return [];
 }
 
 /**
@@ -1148,21 +943,23 @@ async function findFirstTraceSourceFile(traceFolder: string): Promise<string | u
   // Prefer explicit program paths, then trace paths, then any bundled file copy.
   const candidates: string[] = [];
 
-  // Current CTFS-only recorders carry the source file list inside the
-  // `.ct` container's binary `meta.dat`; the legacy JSON sidecars
+  // Current CTFS-only recorders carry the program in the `.ct`
+  // container's binary `meta.dat` and the source file list in its
+  // `paths.dat` interning table; the legacy JSON sidecars
   // (trace_metadata.json / trace_paths.json) are no longer written.
   // Read the container first and surface the user's program, then any
   // remaining (non-runtime) source paths it references.
-  const ctfsMeta = readCtfsMetaDat(traceFolder);
-  if (ctfsMeta) {
+  const ctfsTrace = readCtfsTrace(traceFolder);
+  if (ctfsTrace) {
+    const ctfsMeta = ctfsTrace.meta;
     if (ctfsMeta.program) {
       const programPath = ctfsMeta.workdir && !path.isAbsolute(ctfsMeta.program)
         ? path.join(ctfsMeta.workdir, ctfsMeta.program)
         : ctfsMeta.program;
       candidates.push(programPath);
     }
-    const userPaths = ctfsMeta.paths.filter((p) => !looksLikeRuntimeSource(p));
-    const runtimePaths = ctfsMeta.paths.filter((p) => looksLikeRuntimeSource(p));
+    const userPaths = ctfsTrace.paths.filter((p) => !looksLikeRuntimeSource(p));
+    const runtimePaths = ctfsTrace.paths.filter((p) => looksLikeRuntimeSource(p));
     candidates.push(...userPaths, ...runtimePaths);
   }
 
@@ -1184,13 +981,18 @@ async function findFirstTraceSourceFile(traceFolder: string): Promise<string | u
       continue;
     }
     seen.add(candidate);
-    try {
-      const stat = fs.statSync(candidate);
-      if (stat.isFile()) {
-        return candidate;
+    const diskCandidates = path.isAbsolute(candidate)
+      ? [candidate]
+      : [candidate, `/${candidate}`];
+    for (const diskPath of diskCandidates) {
+      try {
+        const stat = fs.statSync(diskPath);
+        if (stat.isFile()) {
+          return diskPath;
+        }
+      } catch {
+        // ignore missing files on disk
       }
-    } catch {
-      // ignore missing files on disk
     }
 
     const traceCopy = resolveTraceFileCopyPath(traceFolder, candidate);
@@ -1219,6 +1021,17 @@ async function findFirstTraceSourceFile(traceFolder: string): Promise<string | u
       for (const entry of entries) {
         const entryPath = path.join(current, entry.name);
         if (entry.isFile()) {
+          // Prefer the real on-disk source file when it exists so the tab URI
+          // matches what replay-server reports in stackTrace (avoiding duplicate tabs).
+          const relFromFiles = path.relative(filesRoot, entryPath);
+          const onDisk = `/${relFromFiles.replace(/^\/+/, "")}`;
+          try {
+            if (fs.statSync(onDisk).isFile()) {
+              return onDisk;
+            }
+          } catch {
+            // fall back to bundled trace copy
+          }
           return entryPath;
         }
         if (entry.isDirectory()) {
@@ -1356,7 +1169,7 @@ async function pickTxFolder(codetracerExe: string, isNixOS: boolean): Promise<st
   return undefined;
 }
 
-async function toggleCt(context: vscode.ExtensionContext, dapVsCodeApi: DapVsCodeApi, viewsApi: MediatorWithSubscribers, codetracerExe: string, loadMode: LoadMode) {
+async function toggleCt(context: vscode.ExtensionContext, codetracerExe: string, loadMode: LoadMode) {
   if (ctStarted) {
     // Stop CT
     ctStarted = false;
@@ -1365,15 +1178,9 @@ async function toggleCt(context: vscode.ExtensionContext, dapVsCodeApi: DapVsCod
     disposeCommands();
     panelsInitialized = false;
 
-    for (const [line, inset] of tracepointInsets) {
-      inset.dispose();
-      tracepointInsets.delete(line);
-    }
 
     clearFlowDecorations();
     clearFlowInset();
-    lastFlowLocation = undefined;
-    internalLastCompleteMoveHandlerRegistered = false;
 
     adapterFactoryDisposable?.dispose();
     adapterFactoryDisposable = undefined;
@@ -1408,15 +1215,11 @@ async function toggleCt(context: vscode.ExtensionContext, dapVsCodeApi: DapVsCod
       return;
     }
 
-    // Setup middleware
-    setupMiddlewareApis(dapVsCodeApi, viewsApi);
-
     // Initialize panels — use initPanelsIfNeeded so panelsInitialized is set
     // to true before startDebugging fires onDidStartDebugSession, which also
     // calls initPanelsIfNeeded.  Without this guard both code paths would call
     // initPanels, leading to "command already exists" errors and duplicate panels.
-    await initPanelsIfNeeded(context, viewsApi);
-    (vscode.window as any).panels = (vscode.window as any).panels; // set by initPanelsIfNeeded
+    await initPanelsIfNeeded(context);
 
     const editor = vscode.window.activeTextEditor;
     if (!editor && (loadMode === LoadMode.Trace || loadMode === LoadMode.Tx)) {
@@ -1577,32 +1380,43 @@ async function reinitCommands(context: vscode.ExtensionContext) {
 
   console.log('[CodeTracer] reinitCommands: codetracerExe =', codetracerExe, 'valid =', valid);
 
-  // The Nim-compiled ct_vscode.js may not be available in development/test
-  // environments that only run `npm run compile` (TypeScript-only build).
+  // The Nim bundles (ct_vscode.js and vscode_host.js) may not be available
+  // in development/test environments that only compile the TypeScript.
   // Gracefully degrade so that stub commands are still registered.
   let dapVsCodeApi: DapVsCodeApi | undefined;
-  let viewsApi: MediatorWithSubscribers | undefined;
   let nimBackendAvailable = false;
   try {
     dapVsCodeApi = newDapVsCodeApi(vscode, context);
-    viewsApi = setupVsCodeExtensionViewsApi(
-      "vscode-extension-to-views"
-    );
-    nimBackendAvailable = true;
   } catch {
-    console.warn('[CodeTracer] Nim backend (ct_vscode.js) not available — running in stub mode');
+    console.warn('[CodeTracer] Nim middleware (ct_vscode.js) not available');
+  }
+  try {
+    nimBackendAvailable = sessionHost.startSessionHost(context);
+  } catch {
+    console.warn('[CodeTracer] Nim session host (vscode_host.js) not available — running in stub mode');
   }
   if (dapVsCodeApi) {
     (vscode.window as any).dapVsCodeApi = dapVsCodeApi;
   }
-  if (viewsApi) {
-    (vscode.window as any).viewsApi = viewsApi;
-  }
-  if (nimBackendAvailable && dapVsCodeApi && viewsApi) {
-    registerFlowDecorationHandlers(context, dapVsCodeApi, viewsApi);
+  if (nimBackendAvailable && !hostWired) {
+    hostWired = true;
+    registerHostFlowDecorations(context);
+    // The source editor role is always VS Code's editor: a file opened in
+    // CodeTracer's file tree opens there.
+    sessionHost.onNotice((message) => {
+      void vscode.window.showWarningMessage(message);
+    });
+    sessionHost.onOpenFile(async (filePath) => {
+      try {
+        const doc = await vscode.workspace.openTextDocument(filePath);
+        await vscode.window.showTextDocument(doc, { preview: true });
+      } catch (err) {
+        console.warn("[CodeTracer] cannot open", filePath, err);
+      }
+    });
   }
 
-  if (!valid) {
+  if (!valid && !(process.env.CT_COLLAB_JOIN && process.env.CT_COLLAB_JOIN.trim())) {
     // Show the prompt asynchronously (fire-and-forget) so it doesn't block
     // extension activation. The stub commands below will also prompt when invoked.
     void promptForExecutablePath();
@@ -1646,7 +1460,7 @@ async function reinitCommands(context: vscode.ExtensionContext) {
 
   const exe = codetracerExe!;
   const toggleCtReal = async (mode: LoadMode) =>
-    toggleCt(context, dapVsCodeApi!, viewsApi!, exe, mode);
+    toggleCt(context, exe, mode);
   const maybeToggleCt = async (mode: LoadMode) => {
     if (!valid) {
       await promptForExecutablePath();
@@ -1666,13 +1480,18 @@ async function reinitCommands(context: vscode.ExtensionContext) {
     stub('ct-vscode.backwardSourceLineJump');
     stub('ct-vscode.addToScratchpad');
     stub('ct-vscode.addTracepoint');
+    stub('ct-vscode.historyBack');
+    stub('ct-vscode.historyForward');
+    stub('ct-vscode.viewGeneratedCSource');
+    stub('ct-vscode.viewDisassembly');
+    stub('ct-vscode.traceMacroAtCursor');
+    stub('ct-vscode.traceStaticBlockAtCursor');
     // Value Origin Tracking (M6): the command is *always* contributed in
     // package.json so the verification suite finds it after activation,
     // regardless of whether the Nim backend has finished loading. When the
-    // backend is unavailable we still register a real handler that forwards
-    // an empty payload into any embedded panels that are mounted — this
-    // preserves the post-message contract for tests that simulate trigger
-    // before a real DAP session is alive.
+    // backend is unavailable we still register the real handler, which
+    // reports the request to the test seam (`registerPanelOverride`) and
+    // asks nothing.
     register('ct-vscode.showValueOrigin', (payload?: unknown) => showValueOriginHandler(payload));
   } else {
     // ---- real registrations ----
@@ -1703,14 +1522,25 @@ async function reinitCommands(context: vscode.ExtensionContext) {
       ctSourceLineJump(dapVsCodeApi!, ed.selection.active.line + 1, ed.document.uri.fsPath, CtJumpBehaviour.BackwardJump);
     });
 
-    register('ct-vscode.addToScratchpad', () => {
+    register('ct-vscode.addToScratchpad', async () => {
       const ed = vscode.window.activeTextEditor;
       if (!ed) { vscode.window.showErrorMessage('No active editor!'); return; }
-      const pos = ed.selection.active;
-      const word = ed.document.getWordRangeAtPosition(pos);
-      const expr = word ? ed.document.getText(word) : '';
-      vscode.window.showInformationMessage(`Trying to add the variable: ${expr} to the Scratchpad`);
-      ctAddToScratchpad(viewsApi!, expr);
+      const expr = editorExpression(ed);
+      if (!expr) {
+        vscode.window.showInformationMessage('Select an expression or place the cursor on a name to add it to the scratchpad.');
+        return;
+      }
+      // The Scratchpad is revealed in every case: a value, or an error value
+      // saying why there is none (Scratchpad-Pane.md § Adding Values).
+      openPanel(context, "scratchpad");
+      const { outcome, detail } = await sessionHost.addToScratchpad(expr);
+      if (outcome === "noSession") {
+        vscode.window.showInformationMessage(
+          `'${expr}' was not added to the scratchpad: ${detail}.`
+        );
+      } else if (outcome === "error") {
+        vscode.window.showWarningMessage(`'${expr}' has no value at this stop: ${detail}.`);
+      }
     });
 
     register("ct-vscode.addTracepoint", async () => {
@@ -1720,14 +1550,14 @@ async function reinitCommands(context: vscode.ExtensionContext) {
         return;
       }
 
-      const line = editor.selection.active.line;
-      const existingInset = tracepointInsets.get(line);
-      if (existingInset) {
-        existingInset.dispose();
-        tracepointInsets.delete(line);
+      const added = await addTracepoint(context, editor, editor.selection.active.line);
+      if (added) {
+        collabManager?.notifyLocalTracepoint(
+          editor.document.uri.fsPath,
+          editor.selection.active.line + 1,
+          true,
+        );
       }
-      const inset = addTracepoint(context, viewsApi, editor, line);
-      tracepointInsets.set(line, inset);
     });
 
     // Value Origin Tracking (M6): the command resolves the variable name to
@@ -1739,6 +1569,135 @@ async function reinitCommands(context: vscode.ExtensionContext) {
     // half of M6; the other half is the `ct/updated-origin-chain` DAP-event
     // forwarder registered below.
     register('ct-vscode.showValueOrigin', (payload?: unknown) => showValueOriginHandler(payload));
+    // VS Code's debug toolbar: back and forward through the active session's
+    // jump history (SDF-AREQ8 keeps VS Code's own toolbar).
+    register('ct-vscode.historyBack', () => sessionHost.moveInHistory(true));
+    register('ct-vscode.historyForward', () => sessionHost.moveInHistory(false));
+
+    // The Low Level Code panel. View Generated C Source: the C the Nim
+    // compiler generated for the caret's line, from the recording; View
+    // Disassembly: the stop's machine code. Either opens the panel beside
+    // the source and leaves the keyboard in the editor.
+    register('ct-vscode.viewGeneratedCSource', () => {
+      const ed = vscode.window.activeTextEditor;
+      const why = sessionHost.showGeneratedC(ed?.document.uri.fsPath ?? "", (ed?.selection.active.line ?? -1) + 1);
+      if (why) {
+        vscode.window.showWarningMessage(why);
+        return;
+      }
+      openPanel(context, "lowLevelCode");
+    });
+    register('ct-vscode.viewDisassembly', () => {
+      sessionHost.showDisassembly();
+      openPanel(context, "lowLevelCode");
+    });
+    // A step pressed while the Low Level Code panel has the focus goes by
+    // instruction when the session's engine steps so (package.json binds
+    // F10, F11 and Shift+F10 to these there), else by line, saying so.
+    const instructionStep = async (operation: string, byLine: string) => {
+      const session = vscode.debug.activeDebugSession;
+      const step = sessionHost.instructionStep(operation);
+      if (!session || session.type !== "codetracer-debug" || !step.offered) {
+        if (step.note) {
+          vscode.window.setStatusBarMessage(step.note, 4000);
+        }
+        await vscode.commands.executeCommand(byLine);
+        return;
+      }
+      const item: any = (vscode.debug as any).activeStackItem;
+      let threadId: number | undefined = item?.session?.id === session.id ? item.threadId : undefined;
+      if (threadId === undefined) {
+        const threads = await session.customRequest("threads");
+        threadId = threads?.threads?.[0]?.id;
+      }
+      // VS Code focuses the source editor at the stop the step reaches
+      // (`debug.focusEditorOnBreak`), which would make the next key step by
+      // line: the panel takes the focus back once VS Code has shown the stop.
+      const panel = activePanels().get("lowLevelCode");
+      if (panel) {
+        const refocus = vscode.debug.onDidChangeActiveStackItem(() => {
+          refocus.dispose();
+          clearTimeout(timer);
+          setTimeout(() => panel.reveal(undefined, false), 150);
+        });
+        const timer = setTimeout(() => refocus.dispose(), 30_000);
+      }
+      await session.customRequest(step.command, { ...step.args, threadId: threadId ?? 1 });
+    };
+    register('ct-vscode.stepOverInstruction', () =>
+      instructionStep("debugger.step-over", "workbench.action.debug.stepOver"));
+    register('ct-vscode.stepIntoInstruction', () =>
+      instructionStep("debugger.step-into", "workbench.action.debug.stepInto"));
+    register('ct-vscode.stepBackInstruction', () =>
+      instructionStep("debugger.reverse-step-over", "workbench.action.debug.stepBack"));
+    // Nim's compile-time code, traced from the caret: the recording opens as
+    // a debug session of its own, beside the one it was traced from.
+    const traceNim = async (action: sessionHost.NimTraceAction, label: string) => {
+      const ed = vscode.window.activeTextEditor;
+      if (!ed) {
+        vscode.window.showInformationMessage(`${label}: open a Nim file first.`);
+        return;
+      }
+      const outcome = await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title: label },
+        () => traceNimAtCaret(path.join(context.globalStorageUri.fsPath, "nim-traces"), ed, action)
+      );
+      if (!outcome.ok) {
+        vscode.window.showWarningMessage(outcome.message);
+        return;
+      }
+      const name = path.basename(outcome.folder);
+      let traced: vscode.DebugSession | undefined;
+      const watch = vscode.debug.onDidStartDebugSession((s) => {
+        if (s.configuration?.traceFolder === outcome.folder) {
+          traced = s;
+        }
+      });
+      const started = await vscode.debug.startDebugging(undefined, {
+        type: "codetracer-debug",
+        request: "launch",
+        name,
+        program: path.basename(ed.document.uri.fsPath),
+        cwd: path.dirname(ed.document.uri.fsPath),
+        traceFolder: outcome.folder,
+      });
+      watch.dispose();
+      if (!started || !traced) {
+        vscode.window.showErrorMessage(`${label}: could not open ${outcome.folder}`);
+        return;
+      }
+      await showTracedSession(traced, name);
+    };
+    // The trace opens in front, as a new session tab does in CodeTracer.
+    // VS Code moves its focus to a session that stops only while no other
+    // session's frame has it, and its API cannot focus a session; its own
+    // session picker (Debug: Select Debug Session) can, so the trace is
+    // picked there once it has stopped, and the Debug Console the picker
+    // reveals is closed again.
+    const showTracedSession = async (session: vscode.DebugSession, name: string) => {
+      const deadline = Date.now() + 120_000;
+      while (Date.now() < deadline) {
+        try {
+          const trace = await session.customRequest("stackTrace", { threadId: 1, startFrame: 0, levels: 1 });
+          if ((trace?.stackFrames?.length ?? 0) > 0) {
+            break;
+          }
+        } catch {
+          // not stopped yet
+        }
+        await new Promise((r) => setTimeout(r, 250));
+      }
+      if (vscode.debug.activeDebugSession?.id === session.id) {
+        return;
+      }
+      await vscode.commands.executeCommand("workbench.action.quickOpen", `debug consoles ${name}`);
+      await new Promise((r) => setTimeout(r, 300));
+      await vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem");
+      await vscode.commands.executeCommand("workbench.action.closePanel");
+      await vscode.commands.executeCommand("workbench.action.focusFirstEditorGroup");
+    };
+    register('ct-vscode.traceMacroAtCursor', () => traceNim("macro", "Trace Macro Execution"));
+    register('ct-vscode.traceStaticBlockAtCursor', () => traceNim("static-block", "Trace Static Block Execution"));
   }
 
   if (miscDisposables.length === 0) {
@@ -1752,29 +1711,27 @@ async function reinitCommands(context: vscode.ExtensionContext) {
           if (pendingLaunchPanels && !ctStarted) {
             console.log('[CodeTracer] Initializing panels for launch...');
             await reinitCommands(context);
-            const viewsApi = (vscode.window as any).viewsApi as MediatorWithSubscribers | undefined;
-            const dapVsCodeApi = (vscode.window as any).dapVsCodeApi as DapVsCodeApi | undefined;
-            console.log('[CodeTracer] viewsApi=', !!viewsApi, 'dapVsCodeApi=', !!dapVsCodeApi);
-            if (viewsApi && dapVsCodeApi) {
-              setupMiddlewareApis(dapVsCodeApi, viewsApi);
-              await initPanelsIfNeeded(context, viewsApi);
 
-              // Open a source file from the trace so the editor isn't empty
-              const traceFolder = session.configuration?.traceFolder as string | undefined;
-              if (traceFolder) {
-                const opened = await openTraceSourceFile(traceFolder);
-                if (!opened) {
-                  console.warn('[CodeTracer] No trace source file found to open automatically');
-                }
+            // Open a source file from the trace FIRST so it occupies editor group 1
+            // and CodeTracer's panels open side-by-side in editor group 2 (ViewColumn.Two).
+            const traceFolder = session.configuration?.traceFolder as string | undefined;
+            if (traceFolder) {
+              const legacyPaths = await readTracePaths(traceFolder);
+              const sourcePaths = legacyPaths.length > 0
+                ? legacyPaths
+                : (readCtfsTrace(traceFolder)?.paths ?? []);
+              sessionHost.setSourceFiles(session.id, sourcePaths);
+              const opened = await openTraceSourceFile(traceFolder);
+              if (!opened) {
+                console.warn('[CodeTracer] No trace source file found to open automatically');
               }
-
-              // Enable CodeTracer context menu items
-              vscode.commands.executeCommand('setContext', 'codetracer:active', true);
-
-              console.log('[CodeTracer] Panels initialized successfully');
-            } else {
-              console.error('[CodeTracer] Cannot init panels: viewsApi or dapVsCodeApi missing');
             }
+
+            await initPanelsIfNeeded(context);
+
+            // Enable CodeTracer context menu items
+            vscode.commands.executeCommand('setContext', 'codetracer:active', true);
+            console.log('[CodeTracer] Panels initialized successfully');
             pendingLaunchPanels = false;
             ctStarted = true;
           } else {
@@ -1798,38 +1755,16 @@ async function reinitCommands(context: vscode.ExtensionContext) {
       ),
       vscode.window.onDidChangeActiveTextEditor((editor) => {
         applyFlowDecorationsForEditor(editor);
-        const viewsApi = (vscode.window as any).viewsApi as MediatorWithSubscribers | undefined;
-        if (viewsApi) {
-          syncFlowInsetForEditor(context, viewsApi, editor);
+        syncFlowInsetForEditor(context, editor);
+        // The file-tree role's floor: the tree follows the editor's file.
+        if (editor?.document.uri.scheme === "file") {
+          sessionHost.revealFile(editor.document.uri.fsPath);
         }
       }),
       vscode.workspace.onDidChangeConfiguration(async (e) => {
         if (e.affectsConfiguration('codetracer.runnablePath')) {
           await reinitCommands(context);
         }
-      }),
-      // Value Origin Tracking (M6, spec §5.2) — the db-backend emits
-      // `ct/updated-origin-chain` as a lazy continuation alongside the
-      // canonical `ct/originChain` response so frontends can update an
-      // already-rendered chain without re-issuing the request. The
-      // TypeScript side does NOT parse the event body (everything is
-      // rendered inside the embedded panels per spec §8.2); it just
-      // re-broadcasts the payload to every embedded CodeTracer panel.
-      // Using `onDidReceiveDebugSessionCustomEvent` rather than the
-      // Nim-side CtEventKind table keeps the bridge independent of the
-      // (potentially older) CodeTracer submodule pin shipped with the
-      // extension.
-      vscode.debug.onDidReceiveDebugSessionCustomEvent((event) => {
-        if (event.session.type !== "codetracer-debug") {
-          return;
-        }
-        if (event.event !== UPDATED_ORIGIN_CHAIN_EVENT) {
-          return;
-        }
-        forwardToEmbeddedPanels({
-          command: UPDATED_ORIGIN_CHAIN_EVENT,
-          value: event.body,
-        });
       }),
     );
     context.subscriptions.push(...miscDisposables);
@@ -1877,30 +1812,50 @@ async function maybeStartMarketingListener(context: vscode.ExtensionContext): Pr
 
 /**
  * The object returned from `activate(...)` is exposed to other extensions
- * (and to the M6 verification suite) via `vscode.extensions.getExtension(...).exports`.
+ * (and to the WDIO suites) via `vscode.extensions.getExtension(...).exports`.
  *
- * The surface is intentionally narrow — only the helpers the value-origin
- * test suite needs to verify the extension-side bridge from §8.2:
- *
- *   - `registerPanelOverride(name, target)` lets a test install a fake
- *     panel that captures `postMessage` calls from
- *     `forwardToEmbeddedPanels(...)`, so we can verify
- *     `ct-vscode.showValueOrigin` and the `ct/updated-origin-chain` event
- *     forwarder land the expected message without depending on the full
- *     CodeTracer toolchain being available in the test environment.
- *
- *   - `forwardToEmbeddedPanels(message)` is the same function the
- *     command handler and the DAP-event subscription call internally —
- *     exposing it lets tests directly exercise the post-message bridge.
+ *   - `showValueOrigin(expression)` runs `ct-vscode.showValueOrigin`'s path
+ *     for `expression`: the host's session asks for the chain and the State
+ *     pane shows it. `false` when no session is hosted.
+ *   - `openPanels()` names the CodeTracer panels open in the window, and
+ *     `panelColumns()` the editor column each is in — what of the
+ *     arrangement an extension can read (`WebviewPanel.viewColumn`).
+ *   - `registerPanelOverride(id, panel)` is the WDIO suites' seam: `panel`'s
+ *     `webview.postMessage` is handed the value-origin traffic as
+ *     `{ command, value }` — each `showValueOrigin` request with its
+ *     expression, and each event a CodeTracer debug adapter sends (such as
+ *     `ct/updated-origin-chain` or `ct/updated-flow`), whether or not the
+ *     Nim session host (`media/vscode_host.js`) is built. The result removes
+ *     it.
  */
 export interface CodeTracerExtensionExports {
-  registerPanelOverride(name: string, target: PostMessageTarget): () => void;
-  forwardToEmbeddedPanels(message: unknown): number;
+  showValueOrigin(expression: string): boolean;
+  openPanels(): string[];
+  panelColumns(): Record<string, number | undefined>;
+  registerPanelOverride(
+    id: string,
+    panel: { webview: { postMessage(message: unknown): Thenable<boolean> } }
+  ): () => void;
+  getCollabState(): CollabStateSnapshot;
+  joinCollabSession(roomUrl: string, tracePath?: string, displayName?: string): Promise<boolean>;
+  setCollabFollow(follow: boolean): void;
+  leaveCollabSession(): void;
 }
 
 export async function activate(context: vscode.ExtensionContext): Promise<CodeTracerExtensionExports> {
+  extensionContext = context;
+  // Panels VS Code persisted with the window are restored into the session
+  // the host makes active (SDF-AREQ9), and each has a command that opens it.
+  registerPanelSerializers(context);
+  registerPanelCommands(context);
+  // The test seam hears the debug adapter's events whether or not the Nim
+  // session host loads (`registerPanelOverride` below).
+  context.subscriptions.push(sessionHost.registerEventObservation());
   // initial (stub or real)
   await reinitCommands(context);
+  // Cross-surface live collaboration manager (WebSocket room hub).
+  collabManager = new CollabManager(context);
+  context.subscriptions.push(collabManager);
   // Marketing/test driver listener (opt-in via setting).
   await maybeStartMarketingListener(context);
   context.subscriptions.push(
@@ -1981,21 +1936,37 @@ export async function activate(context: vscode.ExtensionContext): Promise<CodeTr
     }
   }));
 
+  void collabManager.maybeAutoJoinFromEnv();
+
   return {
-    registerPanelOverride: _testRegisterPanelOverride,
-    forwardToEmbeddedPanels,
+    showValueOrigin: (expression: string) => sessionHost.showValueOrigin(expression),
+    openPanels: () => [...activePanels().keys()],
+    panelColumns: () => Object.fromEntries(
+      [...activePanels()].map(([kind, panel]) => [kind, panel.viewColumn])
+    ),
+    registerPanelOverride: (_id, panel) => {
+      const observing = sessionHost.observeMessages((message) => {
+        void panel.webview.postMessage(message);
+      });
+      return () => observing.dispose();
+    },
+    getCollabState: () => collabManager!.getState(),
+    joinCollabSession: (roomUrl: string, tracePath?: string, displayName?: string) =>
+      collabManager!.joinSession(roomUrl, tracePath, displayName),
+    setCollabFollow: (follow: boolean) => collabManager!.setFollow(follow),
+    leaveCollabSession: () => collabManager!.leaveSession(),
   };
 }
 
 export function deactivate() {
+  collabManager?.dispose();
+  collabManager = undefined;
   disposePanels();
   disposeCommands();
   adapterFactoryDisposable?.dispose();
   adapterFactoryDisposable = undefined;
   clearFlowDecorations();
   clearFlowInset();
-  lastFlowLocation = undefined;
-  internalLastCompleteMoveHandlerRegistered = false;
   flowDecorationType?.dispose();
   flowDecorationType = undefined;
   if (marketingListener) {

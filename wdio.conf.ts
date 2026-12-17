@@ -487,8 +487,12 @@ export const config: any = {
   connectionRetryTimeout: 120000,
   connectionRetryCount: 3,
 
+  // wdio-vscode-service, with VS Code started through this repository's
+  // launcher, which passes VS Code's output through instead of ending VS Code
+  // once it has logged 1 MiB (test/wdio/helpers/run-vscode.cjs). Named by path,
+  // so WDIO loads its `launcher` and its worker as it loads the package's.
   services: [
-    'vscode'
+    path.resolve(__dirname, 'test', 'wdio', 'helpers', 'vscode-service.mts')
   ],
 
   framework: 'mocha',
@@ -602,14 +606,13 @@ export const config: any = {
     // Capture diagnostics on test failure for all tests (individual specs
     // may also capture their own diagnostics in afterEach hooks)
     if (result.error) {
-      const label = `FAIL-${test.title.replace(/\s+/g, '-').substring(0, 40)}`
+      // `screenshot()` turns the raw title into a file name upload-artifact
+      // accepts (a `"` in a title once made it discard the whole diagnostics
+      // artifact) and reports a failed capture itself. It is loaded lazily,
+      // as `@wdio/globals` was here, because it uses the worker's `browser`.
       try {
-        const diagDir = path.resolve(__dirname, 'test', 'wdio', 'diagnostics')
-        if (!fs.existsSync(diagDir)) fs.mkdirSync(diagDir, { recursive: true })
-        // eslint-disable-next-line @typescript-eslint/no-var-requires
-        const { browser } = require('@wdio/globals')
-        await browser.saveScreenshot(path.join(diagDir, `screenshot-${label}.png`))
-        console.log(`[diag] Failure screenshot: ${label}`)
+        const { screenshot } = require('./test/wdio/helpers/diagnostics')
+        await screenshot(`FAIL-${test.title}`)
       } catch (e: any) {
         console.log(`[diag] Failure screenshot failed: ${e.message?.substring(0, 80)}`)
       }
