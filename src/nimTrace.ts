@@ -3,6 +3,7 @@ import * as cp from "child_process";
 import * as fs from "fs";
 import * as path from "path";
 import { nimTrace, NimTraceAction } from "./sessionHost";
+import { tracePayloadPath } from "./tracePayload";
 
 /**
  * Tracing Nim's compile-time code from the editor: the macro call, or the
@@ -61,9 +62,12 @@ function freshFolder(root: string, source: string, action: NimTraceAction): stri
   return folder;
 }
 
-/** The Nim sources beside `source` (it included), copied to
- *  `<folder>/files/<absolute path>`. A file that cannot be copied is left
- *  out: the replay then reads it from the path the trace records. */
+/** The Nim sources beside `source` (it included), copied to the recording's
+ *  `files/` payload (`tracePayloadPath`). A file that cannot be read is left
+ *  out: the replay then reads it from the path the trace records. Failing to
+ *  write a copy into `folder`, which this extension just created, is an error
+ *  and is thrown: swallowing it once hid that no source was bundled at all on
+ *  Windows, where the payload path still held the drive (`files\C:\…`). */
 export function bundleNimTraceSources(folder: string, source: string): void {
   const dir = path.dirname(path.resolve(source));
   for (const name of fs.readdirSync(dir)) {
@@ -71,16 +75,19 @@ export function bundleNimTraceSources(folder: string, source: string): void {
     if (!/\.nims?$/i.test(name)) {
       continue;
     }
+    let text: Buffer;
     try {
       if (!fs.statSync(file).isFile()) {
         continue;
       }
-      const target = path.join(folder, "files", file.replace(/^\/+/, ""));
-      fs.mkdirSync(path.dirname(target), { recursive: true });
-      fs.copyFileSync(file, target);
+      text = fs.readFileSync(file);
     } catch {
-      // skipped
+      // Gone or unreadable since the directory was listed: left out.
+      continue;
     }
+    const target = tracePayloadPath(folder, file);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, text);
   }
 }
 

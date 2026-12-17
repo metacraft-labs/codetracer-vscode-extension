@@ -118,7 +118,25 @@ main()
 /** Every case gets a time limit: a launcher that stops forwarding signals or
  *  ending with VS Code would otherwise hang the suite instead of failing it. */
 const CASE_TIMEOUT_MS = 300_000
-const test = (name: string, fn: () => void | Promise<void>): void => { nodeTest(name, { timeout: CASE_TIMEOUT_MS }, fn) }
+
+/** The launcher is refused on Windows by design (`useRepoVSCodeLauncher`):
+ *  `wdio-vscode-service` starts VS Code there through a compiled `index.exe`,
+ *  and ChromeDriver cannot execute `run-vscode.cjs`, a node script, in its
+ *  place. So the cases that run the launcher, or point capabilities at it,
+ *  are skipped there, and `windowsTest` below checks the refusal instead. */
+const ON_WINDOWS = process.platform === 'win32'
+const LAUNCHER_REFUSED_ON_WINDOWS =
+  'vscode-launcher.cjs refuses Windows by design: wdio-vscode-service\'s launcher there is index.exe, ' +
+  'and ChromeDriver cannot execute run-vscode.cjs in its place'
+
+/** A case for the hosts the launcher supports (every host but Windows). */
+const test = (name: string, fn: () => void | Promise<void>): void => {
+  nodeTest(name, { timeout: CASE_TIMEOUT_MS, skip: ON_WINDOWS ? LAUNCHER_REFUSED_ON_WINDOWS : false }, fn)
+}
+/** A case for Windows only, where the launcher's behaviour is its refusal. */
+const windowsTest = (name: string, fn: () => void | Promise<void>): void => {
+  nodeTest(name, { timeout: CASE_TIMEOUT_MS, skip: ON_WINDOWS ? false : 'the launcher refuses only on Windows' }, fn)
+}
 
 /** The temporary directories the cases make, removed when the file is done. */
 const tempDirs: string[] = []
@@ -306,6 +324,14 @@ test('useRepoVSCodeLauncher refuses a binary that is not wdio-vscode-service\'s 
 test('useRepoVSCodeLauncher refuses capabilities the service has not prepared', () => {
   assert.throws(() => useRepoVSCodeLauncher({ browserName: 'vscode', 'wdio:vscodeOptions': {} }),
     /no goog:chromeOptions\.binary; call this after wdio-vscode-service's beforeSession/)
+})
+
+windowsTest('useRepoVSCodeLauncher refuses Windows, naming the service\'s index.exe, and leaves the capabilities as they were', async () => {
+  const caps = await serviceCapabilities('C:\\nonexistent\\Code.exe')
+  const before = structuredClone(caps)
+  assert.throws(() => useRepoVSCodeLauncher(caps),
+    /cannot start VS Code through this repository's launcher \(test\/wdio\/helpers\/run-vscode\.cjs\): not supported on Windows, where wdio-vscode-service's launcher is index\.exe/)
+  assert.deepEqual(caps, before)
 })
 
 test('the WDIO service wrapper points a VS Code capability at the launcher, and keeps the service\'s launcher service', async () => {

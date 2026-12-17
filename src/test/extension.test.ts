@@ -2,6 +2,7 @@ import * as assert from 'assert';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { tracePayloadPath } from '../tracePayload';
 
 // VS Code identifies an extension as `<publisher>.<name>` from its
 // package.json (here `metacraft-labs.ct-vscode`); the bare `name` matches
@@ -72,7 +73,9 @@ suite('Extension Test Suite', () => {
 			fs.writeFileSync(path.join(project, 'notes.txt'), 'not Nim\n');
 			const folder = path.join(dir, 'trace');
 			bundleNimTraceSources(folder, path.join(project, 'main.nim'));
-			const copy = (name: string) => path.join(folder, 'files', path.join(project, name).replace(/^\/+/, ''));
+			// The same mapping the extension writes with (tracePayload.test.ts
+			// checks it for POSIX and Windows paths).
+			const copy = (name: string) => tracePayloadPath(folder, path.join(project, name));
 			assert.strictEqual(fs.readFileSync(copy('main.nim'), 'utf8'), 'echo 1\n');
 			assert.strictEqual(fs.readFileSync(copy('build.nims'), 'utf8'), 'echo 2\n');
 			assert.ok(!fs.existsSync(copy('notes.txt')), 'only Nim sources are bundled');
