@@ -47,6 +47,7 @@ env:
 
 jobs:
   build:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     # Runs on the NixOS eph-linux-x64 class using the repo's nix dev env, the
     # same way wdio-smoke/wdio-integration below do. node + just come from the
     # flake via dev-exec — the old actions/setup-node + extractions/setup-just
@@ -113,6 +114,7 @@ jobs:
         run: dev-exec just test-scenarios-sibling-pin
 
   windows-build:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     # CIP-5: windows-latest → the Windows runner class (DIY setup-node/setup-just
     # is Windows-native here).
     #
@@ -155,6 +157,7 @@ jobs:
         shell: cmd
 
   wdio-smoke:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, linux, x64]  # CIP-5: nix job (setup-dev-env) → eph-linux-x64
 
     steps:
@@ -229,7 +232,7 @@ jobs:
   # Runs by default; add the 'skip-integration' label to a PR to skip.
   wdio-integration:
     runs-on: [self-hosted, linux, x64]  # CIP-5: nix job (setup-dev-env) → eph-linux-x64
-    if: github.event_name == 'push' || !contains(github.event.pull_request.labels.*.name, 'skip-integration')
+    if: (github.event_name == 'push' || !contains(github.event.pull_request.labels.*.name, 'skip-integration')) && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
 
     # CI runners typically lack hardware performance counters, so use rr's
     # software counter mode (-W flag) for recording and replaying native
