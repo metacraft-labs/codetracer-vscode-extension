@@ -87,7 +87,7 @@ jobs:
           # realises: the first recording then built them for hours, silently,
           # until the job hit its 6 h limit. No attic-cache is given, so this
           # job only reads the cache and uploads nothing.
-          attic-token: ${{ secrets.ATTIC_TOKEN }}
+          attic-token: ${{ github.event_name != 'pull_request' && (secrets.ATTIC_PULL_TOKEN || secrets.ATTIC_TOKEN) || secrets.ATTIC_PULL_TOKEN }}
 
       - name: Install dependencies
         run: dev-exec just install
@@ -188,7 +188,7 @@ jobs:
           substituters: ${{ vars.SUBSTITUTERS }}
           trusted-public-keys: ${{ vars.TRUSTED_PUBLIC_KEYS }}
           # Read credential for the private cache; see the build job.
-          attic-token: ${{ secrets.ATTIC_TOKEN }}
+          attic-token: ${{ github.event_name != 'pull_request' && (secrets.ATTIC_PULL_TOKEN || secrets.ATTIC_TOKEN) || secrets.ATTIC_PULL_TOKEN }}
 
       - name: Install dependencies
         run: dev-exec just install
@@ -282,7 +282,7 @@ jobs:
           substituters: ${{ vars.SUBSTITUTERS }}
           trusted-public-keys: ${{ vars.TRUSTED_PUBLIC_KEYS }}
           # Read credential for the private cache; see the build job.
-          attic-token: ${{ secrets.ATTIC_TOKEN }}
+          attic-token: ${{ github.event_name != 'pull_request' && (secrets.ATTIC_PULL_TOKEN || secrets.ATTIC_TOKEN) || secrets.ATTIC_PULL_TOKEN }}
           siblings: |
             codetracer
             codetracer-native-backend
