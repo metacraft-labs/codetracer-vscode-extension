@@ -541,6 +541,16 @@ function resolveDapServerPath(context: vscode.ExtensionContext): string {
         // keep looking
       }
     }
+    // A `.js` stand-in is started with Node (see createDebugAdapterDescriptor).
+    // Native binaries above still win when a real backend is installed.
+    const jsCandidate = path.join(binDir, `${name}.js`);
+    try {
+      if (fs.statSync(jsCandidate).isFile()) {
+        return jsCandidate;
+      }
+    } catch {
+      // keep looking
+    }
   }
   // Also consult PATH directly — getBackendBinPath may have fallen back to the
   // bundled layout while the binary actually lives elsewhere on PATH.
@@ -1202,6 +1212,24 @@ function ctSessionsBusy(): boolean {
   return liveCtSessions.size > 0 || pendingCtStarts > 0 || pendingLaunchPanels;
 }
 
+/**
+ * A toggle stops CodeTracer only when a session is actually running or a
+ * startDebugging call is still in flight. `pendingLaunchPanels` is not
+ * enough: a launch cancelled after resolveDebugConfiguration (for example a
+ * failing preLaunchTask) never becomes a session, and treating that leftover
+ * flag as "running" makes every later load take the stop path and do nothing.
+ */
+function ctHasLiveSessionOrStart(): boolean {
+  return liveCtSessions.size > 0 || pendingCtStarts > 0;
+}
+
+/** Drop launch state left behind when a start never became a session. */
+function clearAbandonedLaunch(): void {
+  if (liveCtSessions.size === 0 && pendingCtStarts === 0) {
+    pendingLaunchPanels = false;
+  }
+}
+
 async function stopTrackedCtSessions(): Promise<void> {
   const sessions = [...liveCtSessions.values()];
   for (const session of sessions) {
@@ -1216,8 +1244,9 @@ async function stopTrackedCtSessions(): Promise<void> {
 async function startCtDebugging(config: vscode.DebugConfiguration): Promise<boolean> {
   pendingCtStarts += 1;
   const generation = ctStopGeneration;
+  let started = false;
   try {
-    const started = await vscode.debug.startDebugging(undefined, config);
+    started = await vscode.debug.startDebugging(undefined, config);
     if (generation !== ctStopGeneration) {
       await stopTrackedCtSessions();
       return false;
@@ -1225,6 +1254,13 @@ async function startCtDebugging(config: vscode.DebugConfiguration): Promise<bool
     return started;
   } finally {
     pendingCtStarts -= 1;
+    // startDebugging resolves after the session is in liveCtSessions when
+    // the launch succeeded. A false return, a throw, or a cancel leaves no
+    // session, so the pending-panels flag from resolveDebugConfiguration
+    // must not survive.
+    if (!started) {
+      clearAbandonedLaunch();
+    }
     if (!ctSessionsBusy() && generation !== ctStopGeneration) {
       endCtSessionUi();
     }
@@ -1232,7 +1268,7 @@ async function startCtDebugging(config: vscode.DebugConfiguration): Promise<bool
 }
 
 async function toggleCt(context: vscode.ExtensionContext, codetracerExe: string, loadMode: LoadMode) {
-  if (ctStarted || ctSessionsBusy()) {
+  if (ctHasLiveSessionOrStart()) {
     // Stop CT. The adapter factory and panel commands belong to the
     // extension lifetime and stay registered for the next start.
     ctStopGeneration += 1;
@@ -1241,6 +1277,10 @@ async function toggleCt(context: vscode.ExtensionContext, codetracerExe: string,
       endCtSessionUi();
     }
   } else {
+    // A previous launch may have set pendingLaunchPanels and then been
+    // cancelled before a session existed. Clear that leftover so this start
+    // is not treated as still busy after it finishes.
+    clearAbandonedLaunch();
     // Start CT
     const isNixOS = os.version().includes("NixOS");
 
@@ -1293,6 +1333,7 @@ async function toggleCt(context: vscode.ExtensionContext, codetracerExe: string,
         vscode.window.showErrorMessage(
           "RR trace requires ct-native-replay. Set 'codetracer.rrWorkerPath' to the ct-native-replay executable."
         );
+        endCtSessionUi();
         return;
       }
       const rrWorkerExecutable = await isExecutable(rrWorkerPath);
@@ -1300,6 +1341,7 @@ async function toggleCt(context: vscode.ExtensionContext, codetracerExe: string,
         vscode.window.showErrorMessage(
           "Configured ct-native-replay path is not executable. Update 'codetracer.rrWorkerPath' to a valid ct-native-replay binary."
         );
+        endCtSessionUi();
         return;
       }
       if (!rrExePath) {
@@ -1317,6 +1359,7 @@ async function toggleCt(context: vscode.ExtensionContext, codetracerExe: string,
           vscode.window.showErrorMessage(
             "RR trace requires 'rr' executable. Set 'codetracer.rrExePath' or add rr to PATH."
           );
+          endCtSessionUi();
           return;
         }
       }
@@ -1815,8 +1858,16 @@ async function reinitCommands(context: vscode.ExtensionContext) {
 // opted in via the `codetracer.marketingListenerEnabled` setting. Kept
 // at module scope so deactivate() can tear it down deterministically.
 let marketingListener: MarketingListener | undefined;
+/**
+ * Configuration changes call `maybeStartMarketingListener` without waiting
+ * for the previous rebind. Two overlapping runs can both bind, and the
+ * listener that loses the assignment to `marketingListener` can no longer
+ * be stopped. Queue the runs so they execute one after the other; each run
+ * reads the settings that are current when it starts, so the last edit wins.
+ */
+let marketingListenerChain: Promise<void> = Promise.resolve();
 
-async function maybeStartMarketingListener(context: vscode.ExtensionContext): Promise<void> {
+async function reconcileMarketingListenerNow(context: vscode.ExtensionContext): Promise<void> {
   const cfg = vscode.workspace.getConfiguration("codetracer");
   const enabled = cfg.get<boolean>("marketingListenerEnabled", false);
   const port = cfg.get<number>("marketingListenerPort", DEFAULT_MARKETING_PORT);
@@ -1848,6 +1899,35 @@ async function maybeStartMarketingListener(context: vscode.ExtensionContext): Pr
   }
 }
 
+async function maybeStartMarketingListener(context: vscode.ExtensionContext): Promise<void> {
+  const run = marketingListenerChain.then(
+    () => reconcileMarketingListenerNow(context),
+    () => reconcileMarketingListenerNow(context),
+  );
+  marketingListenerChain = run.then(() => undefined, () => undefined);
+  await run;
+}
+
+/**
+ * Launch the replay adapter. A `.js` file is started with the current
+ * executable as Node (`ELECTRON_RUN_AS_NODE`) so a stand-in adapter runs on
+ * Windows, where a shebang script with no extension cannot be spawned.
+ */
+function createDebugAdapterDescriptor(
+  dbBackendPath: string,
+  args: string[],
+  env: { [key: string]: string },
+): vscode.DebugAdapterDescriptor {
+  if (dbBackendPath.endsWith(".js")) {
+    return new vscode.DebugAdapterExecutable(
+      process.execPath,
+      [dbBackendPath, ...args],
+      { env: { ...env, ELECTRON_RUN_AS_NODE: "1" } },
+    );
+  }
+  return new vscode.DebugAdapterExecutable(dbBackendPath, args, { env });
+}
+
 function registerAdapterFactory(context: vscode.ExtensionContext): void {
   if (adapterFactoryDisposable) {
     return;
@@ -1866,11 +1946,7 @@ function registerAdapterFactory(context: vscode.ExtensionContext): void {
 
           console.log('[CodeTracer] debug adapter: dbBackendPath =', dbBackendPath);
 
-          return new vscode.DebugAdapterExecutable(
-            dbBackendPath,
-            args,
-            { env }
-          );
+          return createDebugAdapterDescriptor(dbBackendPath, args, env);
         }
       })()
     );
