@@ -6,7 +6,9 @@ import {
   CollabPosition,
   CollabStateSnapshot,
   normalizeCollabTarget,
+  pickCollabPath,
   samePathOrBasename,
+  collabUsablePositionFile,
   surfaceDisplayLabel,
 } from "./collabClient";
 import { readCtfsTrace } from "./ctfs";
@@ -91,6 +93,9 @@ export class CollabManager implements vscode.Disposable {
 
   private activeDebugSession: vscode.DebugSession | undefined;
   private activeTraceFolder = "";
+  private cachedPathRoots: string[] = [];
+  private cachedTracePaths: string[] = [];
+  private pathCacheReady = false;
   private currentPosition: CollabPosition | null = null;
   private sessionHasMoved = false;
   private launchingTraceForRoom = false;
@@ -113,14 +118,15 @@ export class CollabManager implements vscode.Disposable {
         isReady: () => Boolean(this.activeDebugSession && this.sessionHasMoved),
         getTracePath: () => this.activeTraceFolder,
         getCurrentPosition: () => this.currentPosition,
+        getPathRoots: () => this.collabPathRoots(),
         onTracePathDiscovered: (discoveredPath) => {
           void this.ensureDebugSessionForTrace(discoveredPath);
         },
         applyPosition: (pos) => {
           void this.applyRemotePosition(pos);
         },
-        applyBreakpoint: (file, line, present, condition) => {
-          this.applyRemoteBreakpoint(file, line, present, condition);
+        applyBreakpoint: (file, line, present, condition, enabled) => {
+          this.applyRemoteBreakpoint(file, line, present, condition, enabled !== false);
         },
         applyTracepoint: (_file, _line, _present) => {
           // Tracepoint list is tracked in CollabClient state; status bar/tooltip reflect live state.
@@ -150,6 +156,7 @@ export class CollabManager implements vscode.Disposable {
 
     this.registerListeners();
     this.registerCommands();
+    this.refreshCollabPathCache();
 
     const active = vscode.debug.activeDebugSession;
     if (active?.type === DEBUG_TYPE) {
@@ -436,6 +443,9 @@ export class CollabManager implements vscode.Disposable {
           this.attachDebugSession(session);
         }
       }),
+      vscode.workspace.onDidChangeWorkspaceFolders(() => {
+        this.refreshCollabPathCache();
+      }),
       vscode.debug.onDidChangeActiveDebugSession((session) => {
         if (session?.type === DEBUG_TYPE) {
           this.attachDebugSession(session);
@@ -497,6 +507,7 @@ export class CollabManager implements vscode.Disposable {
       this.watchesPrimed = false;
       this.calltracePrimed = false;
     }
+    this.refreshCollabPathCache();
     this.updateStatusBar(this.client.getState());
   }
 
@@ -506,6 +517,7 @@ export class CollabManager implements vscode.Disposable {
       return;
     }
     this.activeTraceFolder = traceFolder;
+    this.refreshCollabPathCache();
     if (this.activeDebugSession || this.launchingTraceForRoom) {
       return;
     }
@@ -590,64 +602,101 @@ export class CollabManager implements vscode.Disposable {
     }
   }
 
+  /**
+   * Read workspace folders and the recording's source paths once, when the
+   * session or trace starts. `readCtfsTrace` loads the whole `.ct` file, so
+   * breakpoint handling must reuse this cache.
+   */
+  private refreshCollabPathCache(): void {
+    const roots: string[] = [];
+    for (const folder of vscode.workspace.workspaceFolders ?? []) {
+      if (folder.uri.scheme === "file") {
+        roots.push(folder.uri.fsPath);
+      }
+    }
+    let tracePaths: string[] = [];
+    if (this.activeTraceFolder) {
+      const ctfs = readCtfsTrace(this.activeTraceFolder);
+      if (ctfs?.meta.workdir) {
+        roots.push(ctfs.meta.workdir);
+      }
+      roots.push(path.join(this.activeTraceFolder, "files"));
+      tracePaths = ctfs?.paths ?? [];
+    }
+    this.cachedPathRoots = roots;
+    this.cachedTracePaths = tracePaths;
+    this.pathCacheReady = true;
+  }
+
+  private collabPathRoots(): string[] {
+    if (!this.pathCacheReady) {
+      this.refreshCollabPathCache();
+    }
+    return this.cachedPathRoots;
+  }
+
   private resolveLocalFilePath(remotePath: string): string {
     const trimmed = String(remotePath || "").trim();
     if (!trimmed) {
       return "";
     }
-    const targetBase = basenameOf(trimmed);
 
-    // 1. Prefer an already open editor whose path matches exact or basename so the
-    //    gutter breakpoint lands on the exact URI VS Code is showing.
+    const candidates: string[] = [];
+    const addCandidate = (candidate: string) => {
+      if (candidate && !candidates.includes(candidate)) {
+        candidates.push(candidate);
+      }
+    };
+
+    // Collect every local path that could be the shared file, then pick
+    // with the shared-session rule (relative tail, unique basename).
     for (const ed of vscode.window.visibleTextEditors) {
-      if (ed.document.uri.scheme === "file" && samePathOrBasename(ed.document.uri.fsPath, trimmed)) {
-        return ed.document.uri.fsPath;
+      if (ed.document.uri.scheme === "file") {
+        addCandidate(ed.document.uri.fsPath);
       }
     }
     for (const doc of vscode.workspace.textDocuments) {
-      if (doc.uri.scheme === "file" && samePathOrBasename(doc.uri.fsPath, trimmed)) {
-        return doc.uri.fsPath;
+      if (doc.uri.scheme === "file") {
+        addCandidate(doc.uri.fsPath);
       }
     }
-
-    // 2. Match the active stop's file path if same basename.
-    if (this.currentPosition?.file && samePathOrBasename(this.currentPosition.file, trimmed)) {
-      if (fs.existsSync(this.currentPosition.file)) {
-        return this.currentPosition.file;
-      }
+    const positionFile = collabUsablePositionFile(
+      this.currentPosition?.file,
+      Boolean(this.currentPosition?.file && fs.existsSync(this.currentPosition.file)),
+    );
+    if (positionFile) {
+      addCandidate(positionFile);
     }
-
-    // 3. Direct path on disk.
     if (path.isAbsolute(trimmed) && fs.existsSync(trimmed)) {
-      return trimmed;
+      addCandidate(trimmed);
     }
     const withLeadingSlash = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
     if (fs.existsSync(withLeadingSlash)) {
-      return withLeadingSlash;
+      addCandidate(withLeadingSlash);
     }
-
-    // 4. Trace folder bundled copy (`<traceFolder>/files/...`) or CTFS paths table.
     if (this.activeTraceFolder) {
       const stripped = trimmed.replace(/^\/+/, "");
       const bundled = path.join(this.activeTraceFolder, "files", stripped);
       if (fs.existsSync(bundled)) {
-        return bundled;
+        addCandidate(bundled);
       }
-      const ctfs = readCtfsTrace(this.activeTraceFolder);
-      if (ctfs) {
-        for (const candidate of ctfs.paths) {
-          if (basenameOf(candidate) !== targetBase) {
-            continue;
-          }
-          if (fs.existsSync(candidate)) {
-            return candidate;
-          }
-          const copy = path.join(this.activeTraceFolder, "files", candidate.replace(/^\/+/, ""));
-          if (fs.existsSync(copy)) {
-            return copy;
-          }
+      if (!this.pathCacheReady) {
+        this.refreshCollabPathCache();
+      }
+      for (const candidate of this.cachedTracePaths) {
+        if (fs.existsSync(candidate)) {
+          addCandidate(candidate);
+        }
+        const copy = path.join(this.activeTraceFolder, "files", candidate.replace(/^\/+/, ""));
+        if (fs.existsSync(copy)) {
+          addCandidate(copy);
         }
       }
+    }
+
+    const picked = pickCollabPath(trimmed, candidates, this.collabPathRoots());
+    if (picked) {
+      return picked;
     }
 
     return withLeadingSlash;
@@ -673,6 +722,7 @@ export class CollabManager implements vscode.Disposable {
     line: number,
     present: boolean,
     condition: string,
+    enabled = true,
   ): void {
     if (!file || line <= 0) {
       return;
@@ -682,6 +732,7 @@ export class CollabManager implements vscode.Disposable {
       return;
     }
     const lineZero = line - 1;
+    // The local file is already resolved: compare full paths only.
     const matching = vscode.debug.breakpoints.filter((bp): bp is vscode.SourceBreakpoint => {
       if (!(bp instanceof vscode.SourceBreakpoint)) {
         return false;
@@ -697,7 +748,7 @@ export class CollabManager implements vscode.Disposable {
         if (matching.length > 0) {
           const existing = matching[0];
           const sameCond = (existing.condition ?? "") === (condition || "");
-          if (existing.enabled && sameCond) {
+          if (existing.enabled === enabled && sameCond) {
             return;
           }
           vscode.debug.removeBreakpoints(matching);
@@ -708,7 +759,7 @@ export class CollabManager implements vscode.Disposable {
         );
         const bp = new vscode.SourceBreakpoint(
           location,
-          true,
+          enabled,
           condition || undefined,
         );
         vscode.debug.addBreakpoints([bp]);
@@ -730,8 +781,9 @@ export class CollabManager implements vscode.Disposable {
         this.client.emitBreakpoint(
           bp.location.uri.fsPath,
           bp.location.range.start.line + 1,
-          bp.enabled,
+          true,
           bp.condition ?? "",
+          bp.enabled,
         );
       }
     }
@@ -750,8 +802,9 @@ export class CollabManager implements vscode.Disposable {
         this.client.emitBreakpoint(
           bp.location.uri.fsPath,
           bp.location.range.start.line + 1,
-          bp.enabled,
+          true,
           bp.condition ?? "",
+          bp.enabled,
         );
       }
     }
