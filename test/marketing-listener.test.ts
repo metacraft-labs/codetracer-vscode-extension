@@ -18,7 +18,7 @@ import * as assert from "assert";
 
 // Hard-coded relative import — the test runner compiles this file
 // alongside the production source via `tsc --noEmit`-style typecheck.
-import { MarketingListener, makeVsCodeDispatcher, DEFAULT_MARKETING_PORT, MarketingFrame, CommandDispatcher }
+import { MarketingListener, makeVsCodeDispatcher, reconcileMarketingListener, DEFAULT_MARKETING_PORT, MarketingFrame, CommandDispatcher }
   from "../src/marketing_listener";
 
 function pickPort(): Promise<number> {
@@ -255,6 +255,40 @@ async function main() {
   // -------------------------------------------------------------------
   await runTest("DEFAULT_MARKETING_PORT matches GuiAssert client", async () => {
     assert.strictEqual(DEFAULT_MARKETING_PORT, 7117);
+  });
+
+  // -------------------------------------------------------------------
+  // Test 6 — a port change while the listener is running rebinds it.
+  // The extension used to keep the old socket (`if (marketingListener) return`).
+  // -------------------------------------------------------------------
+  await runTest("changing the port rebinds a running listener", async () => {
+    const portA = await pickPort();
+    const portB = await pickPort();
+    const dispatcher: CommandDispatcher = async () => {};
+    const create = (port: number) => new MarketingListener(dispatcher, () => {}, port);
+
+    let current = await reconcileMarketingListener(undefined, true, portA, create);
+    try {
+      assert.ok(current, "listener should start on the first port");
+      assert.strictEqual(current!.requestedPort, portA);
+      await sendFrame(portA, JSON.stringify({ command: "continue", params: {} }) + "\n");
+
+      current = await reconcileMarketingListener(current, true, portB, create);
+      assert.ok(current, "listener should restart on the new port");
+      assert.strictEqual(current!.requestedPort, portB);
+
+      await sendFrame(portB, JSON.stringify({ command: "continue", params: {} }) + "\n");
+
+      let oldPortOpen = true;
+      try {
+        await sendFrame(portA, JSON.stringify({ command: "continue", params: {} }) + "\n");
+      } catch {
+        oldPortOpen = false;
+      }
+      assert.strictEqual(oldPortOpen, false, "the previous port must be released");
+    } finally {
+      await current?.stop();
+    }
   });
 }
 

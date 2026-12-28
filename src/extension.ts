@@ -13,7 +13,12 @@ import {
 import * as sessionHost from "./sessionHost";
 import { traceNimAtCaret } from "./nimTrace";
 import { activePanels } from "./panelManager";
-import { MarketingListener, makeVsCodeDispatcher, DEFAULT_MARKETING_PORT } from "./marketing_listener";
+import {
+  MarketingListener,
+  makeVsCodeDispatcher,
+  reconcileMarketingListener,
+  DEFAULT_MARKETING_PORT,
+} from "./marketing_listener";
 import { CollabManager } from "./collabManager";
 import type { CollabStateSnapshot } from "./collabClient";
 import * as utils from "./utils";
@@ -46,6 +51,13 @@ let ctStarted = false;
 let adapterFactoryDisposable: vscode.Disposable | undefined;
 let pendingLaunchPanels = false;
 let panelsInitialized = false;
+/** Sessions of type `codetracer-debug` that VS Code currently hosts. */
+const liveCtSessions = new Map<string, vscode.DebugSession>();
+/** In-flight `startDebugging` calls for CodeTracer, including Trace Macro. */
+let pendingCtStarts = 0;
+/** Incremented when the user stops CodeTracer so a start that finishes later does not revive it. */
+let ctStopGeneration = 0;
+let marketingListenerDisposable: vscode.Disposable | undefined;
 
 // CtEventKind values are defined in codetracer's src/common/ct_event.nim.
 // IMPORTANT: Keep these in sync with the Nim enum. CtUpdateExpansion (64) and
@@ -1169,29 +1181,65 @@ async function pickTxFolder(codetracerExe: string, isNixOS: boolean): Promise<st
   return undefined;
 }
 
-async function toggleCt(context: vscode.ExtensionContext, codetracerExe: string, loadMode: LoadMode) {
-  if (ctStarted) {
-    // Stop CT
-    ctStarted = false;
+/**
+ * Session-owned UI: panels, flow decorations, and the `codetracer:active`
+ * context. The adapter factory and panel commands stay registered.
+ */
+function endCtSessionUi(): void {
+  ctStarted = false;
+  pendingLaunchPanels = false;
+  disposePanels();
+  panelsInitialized = false;
+  clearFlowDecorations();
+  clearFlowInset();
+  vscode.commands.executeCommand('setContext', 'codetracer:active', false);
+}
 
-    disposePanels();
-    disposeCommands();
-    panelsInitialized = false;
+function ctSessionsBusy(): boolean {
+  // pendingLaunchPanels covers a launch that has resolved configuration but
+  // whose onDidStartDebugSession has not run yet, so a sibling session ending
+  // in that window does not tear the extension down.
+  return liveCtSessions.size > 0 || pendingCtStarts > 0 || pendingLaunchPanels;
+}
 
+async function stopTrackedCtSessions(): Promise<void> {
+  const sessions = [...liveCtSessions.values()];
+  for (const session of sessions) {
+    await vscode.debug.stopDebugging(session);
+  }
+}
 
-    clearFlowDecorations();
-    clearFlowInset();
-
-    adapterFactoryDisposable?.dispose();
-    adapterFactoryDisposable = undefined;
-
-    if (vscode.debug.activeDebugSession?.type === "codetracer-debug") {
-      await vscode.commands.executeCommand("workbench.action.debug.stop");
+/**
+ * Start a CodeTracer debug session and keep terminate-during-start from
+ * treating the extension as idle while this call is still in flight.
+ */
+async function startCtDebugging(config: vscode.DebugConfiguration): Promise<boolean> {
+  pendingCtStarts += 1;
+  const generation = ctStopGeneration;
+  try {
+    const started = await vscode.debug.startDebugging(undefined, config);
+    if (generation !== ctStopGeneration) {
+      await stopTrackedCtSessions();
+      return false;
     }
+    return started;
+  } finally {
+    pendingCtStarts -= 1;
+    if (!ctSessionsBusy() && generation !== ctStopGeneration) {
+      endCtSessionUi();
+    }
+  }
+}
 
-    // Toggle off context menu functions
-    vscode.commands.executeCommand('setContext', 'codetracer:active', false);
-
+async function toggleCt(context: vscode.ExtensionContext, codetracerExe: string, loadMode: LoadMode) {
+  if (ctStarted || ctSessionsBusy()) {
+    // Stop CT. The adapter factory and panel commands belong to the
+    // extension lifetime and stay registered for the next start.
+    ctStopGeneration += 1;
+    await stopTrackedCtSessions();
+    if (!ctSessionsBusy()) {
+      endCtSessionUi();
+    }
   } else {
     // Start CT
     const isNixOS = os.version().includes("NixOS");
@@ -1277,14 +1325,21 @@ async function toggleCt(context: vscode.ExtensionContext, codetracerExe: string,
       (debugConfig as any).restoreLocation = null;
     }
 
-    const started = await vscode.debug.startDebugging(
-      undefined,
-      debugConfig
-    );
+    const started = await startCtDebugging(debugConfig);
     if (!started) {
       vscode.window.showErrorMessage(
         "Failed to start Codetracer debugger."
       );
+      if (!ctSessionsBusy()) {
+        endCtSessionUi();
+      }
+      return;
+    }
+
+    if (!ctSessionsBusy() && liveCtSessions.size === 0) {
+      // The session started and already ended, or the user stopped it.
+      endCtSessionUi();
+      return;
     }
 
     ctStarted = true;
@@ -1421,34 +1476,6 @@ async function reinitCommands(context: vscode.ExtensionContext) {
     // extension activation. The stub commands below will also prompt when invoked.
     void promptForExecutablePath();
   }
-
-  // Set the codetracer executable and the args
-  if (!adapterFactoryDisposable) {
-    adapterFactoryDisposable =
-      vscode.debug.registerDebugAdapterDescriptorFactory(
-        "codetracer-debug",
-        new (class implements vscode.DebugAdapterDescriptorFactory {
-          async createDebugAdapterDescriptor(
-            session: vscode.DebugSession
-          ): Promise<vscode.DebugAdapterDescriptor | undefined> {
-            const args = ["dap-server", "--stdio"];
-
-            const env = normalizeEnv(makeEnvWithBackend(context));
-            const dbBackendPath = resolveDapServerPath(context);
-
-            console.log('[CodeTracer] debug adapter: dbBackendPath =', dbBackendPath);
-
-            return new vscode.DebugAdapterExecutable(
-              dbBackendPath,
-              args,
-              { env }
-            );
-          }
-        })()
-      );
-  }
-
-  context.subscriptions.push(adapterFactoryDisposable);
 
   const register = (id: string, fn: (...a: any[]) => any) =>
     commandDisposables.push(vscode.commands.registerCommand(id, fn));
@@ -1653,7 +1680,7 @@ async function reinitCommands(context: vscode.ExtensionContext) {
           traced = s;
         }
       });
-      const started = await vscode.debug.startDebugging(undefined, {
+      const started = await startCtDebugging({
         type: "codetracer-debug",
         request: "launch",
         name,
@@ -1708,6 +1735,7 @@ async function reinitCommands(context: vscode.ExtensionContext) {
         console.log('[CodeTracer] pendingLaunchPanels=', pendingLaunchPanels, 'ctStarted=', ctStarted);
         // When users hit Run | Debug, auto-start Codetracer against the active file.
         if (session.type === 'codetracer-debug') {
+          liveCtSessions.set(session.id, session);
           if (pendingLaunchPanels && !ctStarted) {
             console.log('[CodeTracer] Initializing panels for launch...');
             await reinitCommands(context);
@@ -1736,6 +1764,9 @@ async function reinitCommands(context: vscode.ExtensionContext) {
             ctStarted = true;
           } else {
             console.log('[CodeTracer] Skipping panel init: pendingLaunchPanels=', pendingLaunchPanels, 'ctStarted=', ctStarted);
+            pendingLaunchPanels = false;
+            ctStarted = true;
+            vscode.commands.executeCommand('setContext', 'codetracer:active', true);
           }
           return;
         }
@@ -1745,8 +1776,17 @@ async function reinitCommands(context: vscode.ExtensionContext) {
         await maybeToggleCt(LoadMode.File);
       }),
       vscode.debug.onDidTerminateDebugSession(async (session) => {
-        if (session.type === 'codetracer-debug' && ctStarted) {
-          await toggleCtReal(LoadMode.None);
+        if (session.type !== 'codetracer-debug') {
+          return;
+        }
+        liveCtSessions.delete(session.id);
+        // Another CodeTracer session is still running, or a start is in
+        // flight: keep the factory, commands, panels, and active context.
+        if (ctSessionsBusy()) {
+          return;
+        }
+        if (ctStarted || panelsInitialized) {
+          endCtSessionUi();
         }
       }),
       vscode.window.registerWebviewViewProvider(
@@ -1779,35 +1819,62 @@ let marketingListener: MarketingListener | undefined;
 async function maybeStartMarketingListener(context: vscode.ExtensionContext): Promise<void> {
   const cfg = vscode.workspace.getConfiguration("codetracer");
   const enabled = cfg.get<boolean>("marketingListenerEnabled", false);
-  if (!enabled) {
-    if (marketingListener) {
-      await marketingListener.stop();
-      marketingListener = undefined;
-    }
-    return;
-  }
-  if (marketingListener) {
-    return;
-  }
   const port = cfg.get<number>("marketingListenerPort", DEFAULT_MARKETING_PORT);
   const dispatcher = makeVsCodeDispatcher(vscode);
-  marketingListener = new MarketingListener(
-    dispatcher,
-    (msg: string) => console.log("[CodeTracer marketing]", msg),
-    port,
-  );
   try {
-    await marketingListener.start();
-    context.subscriptions.push({
-      dispose: () => {
-        void marketingListener?.stop();
-        marketingListener = undefined;
-      },
-    });
+    marketingListener = await reconcileMarketingListener(
+      marketingListener,
+      enabled,
+      port,
+      (listenPort) => new MarketingListener(
+        dispatcher,
+        (msg: string) => console.log("[CodeTracer marketing]", msg),
+        listenPort,
+      ),
+    );
   } catch (err) {
     console.error("[CodeTracer marketing] failed to start listener:", err);
     marketingListener = undefined;
   }
+  if (marketingListener && !marketingListenerDisposable) {
+    marketingListenerDisposable = {
+      dispose: () => {
+        void marketingListener?.stop();
+        marketingListener = undefined;
+        marketingListenerDisposable = undefined;
+      },
+    };
+    context.subscriptions.push(marketingListenerDisposable);
+  }
+}
+
+function registerAdapterFactory(context: vscode.ExtensionContext): void {
+  if (adapterFactoryDisposable) {
+    return;
+  }
+  adapterFactoryDisposable =
+    vscode.debug.registerDebugAdapterDescriptorFactory(
+      "codetracer-debug",
+      new (class implements vscode.DebugAdapterDescriptorFactory {
+        async createDebugAdapterDescriptor(
+          session: vscode.DebugSession
+        ): Promise<vscode.DebugAdapterDescriptor | undefined> {
+          const args = ["dap-server", "--stdio"];
+
+          const env = normalizeEnv(makeEnvWithBackend(context));
+          const dbBackendPath = resolveDapServerPath(context);
+
+          console.log('[CodeTracer] debug adapter: dbBackendPath =', dbBackendPath);
+
+          return new vscode.DebugAdapterExecutable(
+            dbBackendPath,
+            args,
+            { env }
+          );
+        }
+      })()
+    );
+  context.subscriptions.push(adapterFactoryDisposable);
 }
 
 /**
@@ -1851,6 +1918,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<CodeTr
   // The test seam hears the debug adapter's events whether or not the Nim
   // session host loads (`registerPanelOverride` below).
   context.subscriptions.push(sessionHost.registerEventObservation());
+  // The descriptor factory is extension-lifetime: a later session must still
+  // find it after the previous one has ended.
+  registerAdapterFactory(context);
   // initial (stub or real)
   await reinitCommands(context);
   // Cross-surface live collaboration manager (WebSocket room hub).
