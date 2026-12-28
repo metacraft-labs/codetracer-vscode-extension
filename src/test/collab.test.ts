@@ -3,12 +3,17 @@ import * as crypto from "crypto";
 import * as http from "http";
 import * as net from "net";
 import * as vscode from "vscode";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
 import {
   CollabClient,
   CollabPosition,
   normalizeCollabTarget,
+  samePathOrBasename,
   surfaceDisplayLabel,
 } from "../collabClient";
+import type { CodeTracerExtensionExports } from "../extension";
 
 interface MockRoomClient {
   socket: net.Socket;
@@ -71,7 +76,10 @@ function decodeMaskedFrames(buf: Buffer): { frames: string[]; rest: Buffer } {
   return { frames, rest: cursor };
 }
 
-async function startMockCollabHub(): Promise<{
+async function startMockCollabHub(opts?: {
+  breakpoints?: Array<Record<string, unknown>>;
+  tracepoints?: Array<{ file: string; line: number }>;
+}): Promise<{
   port: number;
   receivedOps: Array<Record<string, unknown>>;
   broadcastOp: (op: Record<string, unknown>) => void;
@@ -88,8 +96,8 @@ async function startMockCollabHub(): Promise<{
       frameId: 0,
       function: "calculate_prorated_invoice",
     },
-    breakpoints: [{ file: "/tmp/demo/billing.py", line: 4, enabled: true, condition: "" }],
-    tracepoints: [] as Array<{ file: string; line: number }>,
+    breakpoints: opts?.breakpoints ?? [{ file: "/tmp/demo/billing.py", line: 4, enabled: true, condition: "" }],
+    tracepoints: opts?.tracepoints ?? [] as Array<{ file: string; line: number }>,
     watches: ["stacked_percent"],
     calltrace: { selectedNodeId: "", selectedFunction: "", selectedTick: 0, expandedIds: [] as string[] },
     viewOps: [] as unknown[],
@@ -195,6 +203,10 @@ async function startMockCollabHub(): Promise<{
           }
         }
       }
+    });
+
+    socket.on("error", () => {
+      // Clients drop the TCP connection on leave/dispose; ignore the reset.
     });
 
     socket.on("close", () => {
@@ -354,6 +366,255 @@ suite("CodeTracer Collaboration Suite", () => {
     } finally {
       client.dispose();
       await hub.close();
+    }
+  });
+
+  test("samePathOrBasename keeps files with the same name in different folders distinct", () => {
+    // Shared sessions place the same project in different folders, so a
+    // common relative tail is the same file. A matching basename alone is
+    // not: `/proj/a/main.py` and `/proj/b/main.py` are different files.
+    assert.strictEqual(samePathOrBasename("/proj/a/main.py", "/proj/b/main.py"), false);
+    assert.strictEqual(
+      samePathOrBasename("/home/alice/proj/src/main.py", "/home/bob/work/src/main.py"),
+      true,
+    );
+    // A bare name (no folder) still matches the one file of that name.
+    assert.strictEqual(samePathOrBasename("main.py", "/proj/a/main.py"), true);
+    assert.strictEqual(samePathOrBasename("/proj/a/main.py", "/proj/a/main.py"), true);
+  });
+
+  test("a disabled snapshot breakpoint stays present and disabled", async function () {
+    this.timeout(10000);
+    const hub = await startMockCollabHub({
+      breakpoints: [{ file: "/tmp/demo/billing.py", line: 4, enabled: false, condition: "" }],
+    });
+    const applied: Array<{ file: string; line: number; present: boolean; condition: string }> = [];
+    const client = new CollabClient(
+      {
+        isReady: () => true,
+        applyBreakpoint: (file, line, present, condition) => {
+          applied.push({ file, line, present, condition });
+        },
+      },
+      "vscode",
+    );
+
+    try {
+      assert.strictEqual(
+        client.connect(`ws://127.0.0.1:${hub.port}/collab/ws/test-room`, { displayName: "VS Code" }),
+        true,
+      );
+      await waitUntil(() => client.getState().connected && applied.length === 1);
+      const shared = client.getState().sharedBreakpoints;
+      assert.strictEqual(shared.length, 1);
+      assert.strictEqual(shared[0].enabled, false, "snapshot must keep enabled: false");
+      assert.strictEqual(applied[0].present, true, "a disabled breakpoint is still present");
+      assert.strictEqual(applied[0].line, 4);
+    } finally {
+      client.dispose();
+      await hub.close();
+    }
+  });
+
+  test("breakpoint_set without enabled stays compatible with older peers", async function () {
+    this.timeout(10000);
+    const hub = await startMockCollabHub({ breakpoints: [] });
+    const applied: Array<{ present: boolean }> = [];
+    const client = new CollabClient(
+      {
+        isReady: () => true,
+        applyBreakpoint: (_file, _line, present) => {
+          applied.push({ present });
+        },
+      },
+      "vscode",
+    );
+
+    try {
+      assert.strictEqual(
+        client.connect(`ws://127.0.0.1:${hub.port}/collab/ws/test-room`, { displayName: "VS Code" }),
+        true,
+      );
+      await waitUntil(() => client.getState().connected);
+      await new Promise((r) => setTimeout(r, 260));
+      hub.broadcastOp({
+        opId: "legacy-1:1",
+        actorId: "legacy-1",
+        surface: "web",
+        kind: "breakpoint_set",
+        payload: { file: "/tmp/demo/billing.py", line: 9, condition: "" },
+      });
+      await waitUntil(() => client.getState().sharedBreakpoints.some((b) => b.line === 9));
+      const bp = client.getState().sharedBreakpoints.find((b) => b.line === 9);
+      assert.ok(bp);
+      assert.strictEqual(bp!.enabled, true, "missing enabled means enabled for older peers");
+      assert.ok(applied.some((a) => a.present === true));
+    } finally {
+      client.dispose();
+      await hub.close();
+    }
+  });
+
+  test("tracepoints with the same basename in different folders stay distinct", async function () {
+    this.timeout(10000);
+    const hub = await startMockCollabHub({
+      breakpoints: [],
+      tracepoints: [
+        { file: "/proj/a/main.py", line: 3 },
+        { file: "/proj/b/main.py", line: 3 },
+      ],
+    });
+    const client = new CollabClient({ isReady: () => true }, "vscode");
+
+    try {
+      assert.strictEqual(
+        client.connect(`ws://127.0.0.1:${hub.port}/collab/ws/test-room`, { displayName: "VS Code" }),
+        true,
+      );
+      await waitUntil(() => client.getState().connected && client.getState().sharedTracepoints.length === 2);
+      hub.broadcastOp({
+        opId: "desktop-1:9",
+        actorId: "desktop-1",
+        surface: "desktop",
+        kind: "tracepoint_remove",
+        payload: { file: "/proj/a/main.py", line: 3 },
+      });
+      await waitUntil(() => client.getState().sharedTracepoints.length === 1);
+      assert.strictEqual(client.getState().sharedTracepoints[0].file, "/proj/b/main.py");
+    } finally {
+      client.dispose();
+      await hub.close();
+    }
+  });
+
+  test("disabling a local breakpoint is shared as disabled, and a remote disable is not echoed", async function () {
+    this.timeout(20000);
+    const extension = vscode.extensions.getExtension("metacraft-labs.ct-vscode");
+    assert.ok(extension);
+    const api = (await extension!.activate()) as CodeTracerExtensionExports;
+
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ct-collab-bp-"));
+    const fileA = path.join(dir, "a", "main.py");
+    const fileB = path.join(dir, "b", "main.py");
+    fs.mkdirSync(path.dirname(fileA), { recursive: true });
+    fs.mkdirSync(path.dirname(fileB), { recursive: true });
+    fs.writeFileSync(fileA, "print('a')\nprint('a2')\n");
+    fs.writeFileSync(fileB, "print('b')\nprint('b2')\n");
+
+    const hub = await startMockCollabHub({ breakpoints: [] });
+    const uriA = vscode.Uri.file(fileA);
+    const uriB = vscode.Uri.file(fileB);
+
+    const sourceBreakpoints = () =>
+      vscode.debug.breakpoints.filter((bp): bp is vscode.SourceBreakpoint => bp instanceof vscode.SourceBreakpoint);
+
+    try {
+      await vscode.debug.removeBreakpoints([...vscode.debug.breakpoints]);
+      const joined = await api.joinCollabSession(
+        `ws://127.0.0.1:${hub.port}/collab/ws/test-room`,
+        undefined,
+        "VS Code",
+      );
+      assert.strictEqual(joined, true);
+      await waitUntil(() => api.getCollabState().connected);
+      await new Promise((r) => setTimeout(r, 300));
+
+      vscode.debug.addBreakpoints([
+        new vscode.SourceBreakpoint(new vscode.Location(uriA, new vscode.Position(0, 0)), true),
+      ]);
+      await waitUntil(() => hub.receivedOps.some((o) => o.kind === "breakpoint_set"));
+      const setOp = hub.receivedOps.find((o) => o.kind === "breakpoint_set");
+      assert.ok(setOp);
+      const setPayload = setOp!.payload as Record<string, unknown>;
+      assert.strictEqual(setPayload.enabled, true);
+
+      // VS Code reports a disable as a changed breakpoint. Adding one that
+      // starts disabled is the same outbound path: present, enabled false.
+      vscode.debug.addBreakpoints([
+        new vscode.SourceBreakpoint(new vscode.Location(uriA, new vscode.Position(1, 0)), false),
+      ]);
+      await waitUntil(() =>
+        hub.receivedOps.some((o) => {
+          const p = o.payload as Record<string, unknown> | undefined;
+          return o.kind === "breakpoint_set" && p?.enabled === false;
+        }),
+      );
+      const disabledSet = [...hub.receivedOps].reverse().find((o) => {
+        const p = o.payload as Record<string, unknown> | undefined;
+        return o.kind === "breakpoint_set" && p?.enabled === false;
+      });
+      assert.ok(disabledSet, "disabling must be sent as breakpoint_set with enabled: false");
+      assert.strictEqual(
+        api.getCollabState().sharedBreakpoints.some((b) => b.line === 2 && b.enabled === false),
+        true,
+        "the shared breakpoint stays present and disabled",
+      );
+
+      const opsBeforeRemote = hub.receivedOps.length;
+      hub.broadcastOp({
+        opId: "desktop-1:4",
+        actorId: "desktop-1",
+        surface: "desktop",
+        kind: "breakpoint_set",
+        payload: { file: fileA, line: 1, enabled: false, condition: "" },
+      });
+      await waitUntil(() => {
+        const local = sourceBreakpoints().find((bp) => bp.location.uri.fsPath === fileA && bp.location.range.start.line === 0);
+        return Boolean(local && local.enabled === false);
+      });
+      assert.ok(
+        sourceBreakpoints().some((bp) => bp.location.uri.fsPath === fileA && bp.location.range.start.line === 0 && bp.enabled === false),
+        "a remote disable must show the local breakpoint as disabled",
+      );
+      await new Promise((r) => setTimeout(r, 350));
+      assert.strictEqual(
+        hub.receivedOps.length,
+        opsBeforeRemote,
+        "applying a remote disable must not be sent back as a local change",
+      );
+
+      hub.broadcastOp({
+        opId: "desktop-1:5",
+        actorId: "desktop-1",
+        surface: "desktop",
+        kind: "breakpoint_set",
+        payload: { file: fileA, line: 1, enabled: true, condition: "" },
+      });
+      await waitUntil(() => {
+        const local = sourceBreakpoints().find((bp) => bp.location.uri.fsPath === fileA && bp.location.range.start.line === 0);
+        return Boolean(local && local.enabled === true);
+      });
+      await new Promise((r) => setTimeout(r, 350));
+      assert.strictEqual(
+        hub.receivedOps.length,
+        opsBeforeRemote,
+        "applying a remote enable must not be sent back as a local change",
+      );
+
+      // Same basename in another folder is another file. The peer's path
+      // uses a different project root, so matching must use the relative
+      // tail `a/main.py` rather than the first open `main.py`.
+      await vscode.window.showTextDocument(uriB, { preview: false });
+      await vscode.window.showTextDocument(uriA, { preview: false });
+      hub.broadcastOp({
+        opId: "desktop-1:6",
+        actorId: "desktop-1",
+        surface: "desktop",
+        kind: "breakpoint_set",
+        payload: { file: "/other-peer/a/main.py", line: 2, enabled: true, condition: "" },
+      });
+      await waitUntil(() =>
+        sourceBreakpoints().some((bp) => bp.location.uri.fsPath === fileA && bp.location.range.start.line === 1),
+      );
+      assert.ok(
+        !sourceBreakpoints().some((bp) => bp.location.uri.fsPath === fileB && bp.location.range.start.line === 1),
+        "breakpoint must not land on the other folder's main.py",
+      );
+    } finally {
+      api.leaveCollabSession();
+      await vscode.debug.removeBreakpoints([...vscode.debug.breakpoints]);
+      await hub.close();
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 });

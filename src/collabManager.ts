@@ -6,6 +6,7 @@ import {
   CollabPosition,
   CollabStateSnapshot,
   normalizeCollabTarget,
+  pickCollabPath,
   samePathOrBasename,
   surfaceDisplayLabel,
 } from "./collabClient";
@@ -119,8 +120,8 @@ export class CollabManager implements vscode.Disposable {
         applyPosition: (pos) => {
           void this.applyRemotePosition(pos);
         },
-        applyBreakpoint: (file, line, present, condition) => {
-          this.applyRemoteBreakpoint(file, line, present, condition);
+        applyBreakpoint: (file, line, present, condition, enabled) => {
+          this.applyRemoteBreakpoint(file, line, present, condition, enabled !== false);
         },
         applyTracepoint: (_file, _line, _present) => {
           // Tracepoint list is tracked in CollabClient state; status bar/tooltip reflect live state.
@@ -590,64 +591,81 @@ export class CollabManager implements vscode.Disposable {
     }
   }
 
+  private collabPathRoots(): string[] {
+    const roots: string[] = [];
+    for (const folder of vscode.workspace.workspaceFolders ?? []) {
+      if (folder.uri.scheme === "file") {
+        roots.push(folder.uri.fsPath);
+      }
+    }
+    if (this.activeTraceFolder) {
+      const ctfs = readCtfsTrace(this.activeTraceFolder);
+      if (ctfs?.meta.workdir) {
+        roots.push(ctfs.meta.workdir);
+      }
+      roots.push(path.join(this.activeTraceFolder, "files"));
+    }
+    return roots;
+  }
+
   private resolveLocalFilePath(remotePath: string): string {
     const trimmed = String(remotePath || "").trim();
     if (!trimmed) {
       return "";
     }
-    const targetBase = basenameOf(trimmed);
 
-    // 1. Prefer an already open editor whose path matches exact or basename so the
-    //    gutter breakpoint lands on the exact URI VS Code is showing.
+    const candidates: string[] = [];
+    const addCandidate = (candidate: string) => {
+      if (candidate && !candidates.includes(candidate)) {
+        candidates.push(candidate);
+      }
+    };
+
+    // Collect every local path that could be the shared file, then pick
+    // with the shared-session rule (relative tail, unique basename).
     for (const ed of vscode.window.visibleTextEditors) {
-      if (ed.document.uri.scheme === "file" && samePathOrBasename(ed.document.uri.fsPath, trimmed)) {
-        return ed.document.uri.fsPath;
+      if (ed.document.uri.scheme === "file") {
+        addCandidate(ed.document.uri.fsPath);
       }
     }
     for (const doc of vscode.workspace.textDocuments) {
-      if (doc.uri.scheme === "file" && samePathOrBasename(doc.uri.fsPath, trimmed)) {
-        return doc.uri.fsPath;
+      if (doc.uri.scheme === "file") {
+        addCandidate(doc.uri.fsPath);
       }
     }
-
-    // 2. Match the active stop's file path if same basename.
-    if (this.currentPosition?.file && samePathOrBasename(this.currentPosition.file, trimmed)) {
-      if (fs.existsSync(this.currentPosition.file)) {
-        return this.currentPosition.file;
-      }
+    if (this.currentPosition?.file) {
+      addCandidate(this.currentPosition.file);
     }
-
-    // 3. Direct path on disk.
     if (path.isAbsolute(trimmed) && fs.existsSync(trimmed)) {
-      return trimmed;
+      addCandidate(trimmed);
     }
     const withLeadingSlash = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
     if (fs.existsSync(withLeadingSlash)) {
-      return withLeadingSlash;
+      addCandidate(withLeadingSlash);
     }
-
-    // 4. Trace folder bundled copy (`<traceFolder>/files/...`) or CTFS paths table.
     if (this.activeTraceFolder) {
       const stripped = trimmed.replace(/^\/+/, "");
       const bundled = path.join(this.activeTraceFolder, "files", stripped);
       if (fs.existsSync(bundled)) {
-        return bundled;
+        addCandidate(bundled);
       }
       const ctfs = readCtfsTrace(this.activeTraceFolder);
       if (ctfs) {
         for (const candidate of ctfs.paths) {
-          if (basenameOf(candidate) !== targetBase) {
-            continue;
-          }
           if (fs.existsSync(candidate)) {
-            return candidate;
+            addCandidate(candidate);
           }
           const copy = path.join(this.activeTraceFolder, "files", candidate.replace(/^\/+/, ""));
           if (fs.existsSync(copy)) {
-            return copy;
+            addCandidate(copy);
           }
         }
       }
+    }
+
+    const picked = pickCollabPath(trimmed, candidates, this.collabPathRoots());
+    if (picked) {
+      return picked;
     }
 
     return withLeadingSlash;
@@ -673,6 +691,7 @@ export class CollabManager implements vscode.Disposable {
     line: number,
     present: boolean,
     condition: string,
+    enabled = true,
   ): void {
     if (!file || line <= 0) {
       return;
@@ -682,12 +701,18 @@ export class CollabManager implements vscode.Disposable {
       return;
     }
     const lineZero = line - 1;
+    const localPaths = vscode.debug.breakpoints
+      .filter((bp): bp is vscode.SourceBreakpoint => bp instanceof vscode.SourceBreakpoint)
+      .map((bp) => bp.location.uri.fsPath);
     const matching = vscode.debug.breakpoints.filter((bp): bp is vscode.SourceBreakpoint => {
       if (!(bp instanceof vscode.SourceBreakpoint)) {
         return false;
       }
       return (
-        samePathOrBasename(bp.location.uri.fsPath, resolved) &&
+        samePathOrBasename(bp.location.uri.fsPath, resolved, {
+          roots: this.collabPathRoots(),
+          candidates: localPaths.concat(resolved),
+        }) &&
         bp.location.range.start.line === lineZero
       );
     });
@@ -697,7 +722,7 @@ export class CollabManager implements vscode.Disposable {
         if (matching.length > 0) {
           const existing = matching[0];
           const sameCond = (existing.condition ?? "") === (condition || "");
-          if (existing.enabled && sameCond) {
+          if (existing.enabled === enabled && sameCond) {
             return;
           }
           vscode.debug.removeBreakpoints(matching);
@@ -708,7 +733,7 @@ export class CollabManager implements vscode.Disposable {
         );
         const bp = new vscode.SourceBreakpoint(
           location,
-          true,
+          enabled,
           condition || undefined,
         );
         vscode.debug.addBreakpoints([bp]);
@@ -730,8 +755,9 @@ export class CollabManager implements vscode.Disposable {
         this.client.emitBreakpoint(
           bp.location.uri.fsPath,
           bp.location.range.start.line + 1,
-          bp.enabled,
+          true,
           bp.condition ?? "",
+          bp.enabled,
         );
       }
     }
@@ -750,8 +776,9 @@ export class CollabManager implements vscode.Disposable {
         this.client.emitBreakpoint(
           bp.location.uri.fsPath,
           bp.location.range.start.line + 1,
-          bp.enabled,
+          true,
           bp.condition ?? "",
+          bp.enabled,
         );
       }
     }
