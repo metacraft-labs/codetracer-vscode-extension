@@ -1,11 +1,11 @@
-#!/usr/bin/env node
 /**
  * Minimal Debug Adapter Protocol server for extension-host tests.
  *
- * The extension's descriptor factory always launches `replay-server dap-server
- * --stdio`. These tests do not ship the real replay backend, so this stub
- * speaks just enough DAP for VS Code to keep a `codetracer-debug` session
- * alive until the test stops it.
+ * The extension starts a `.js` adapter with Node (`replay-server.js dap-server
+ * --stdio`). These tests always use this stand-in: a real replay-server with
+ * a trace folder that contains no recording is not a substitute. Windows
+ * cannot spawn a shebang script with no extension, so the factory launches
+ * this file through Node rather than as a bare executable.
  *
  * Framing: https://microsoft.github.io/debug-adapter-protocol/overview#base-protocol
  */

@@ -191,6 +191,21 @@ async function waitFor(
 	assert.fail(`timed out waiting for ${what}`);
 }
 
+async function waitForAsync(
+	predicate: () => Promise<boolean>,
+	what: string,
+	timeoutMs = 10000
+): Promise<void> {
+	const deadline = Date.now() + timeoutMs;
+	while (Date.now() < deadline) {
+		if (await predicate()) {
+			return;
+		}
+		await delay(50);
+	}
+	assert.fail(`timed out waiting for ${what}`);
+}
+
 function pickPort(): Promise<number> {
 	return new Promise((resolve, reject) => {
 		const server = net.createServer();
@@ -220,11 +235,14 @@ function canConnect(port: number): Promise<boolean> {
 suite('CodeTracer session lifetime', () => {
 	let fixtureRoot = '';
 	let traceFolder = '';
+	let storeTraceDir = '';
 	let dummyCt = '';
 	const terminated = new Set<string>();
 	const started: vscode.DebugSession[] = [];
+	const initialized = new Set<string>();
 	let startListener: vscode.Disposable | undefined;
 	let terminateListener: vscode.Disposable | undefined;
+	let trackerFactory: vscode.Disposable | undefined;
 	const originalQuickPick = vscode.window.showQuickPick.bind(vscode.window);
 	const originalStartDebugging = vscode.debug.startDebugging.bind(vscode.debug);
 
@@ -236,12 +254,24 @@ suite('CodeTracer session lifetime', () => {
 
 	async function stopAllSessions(): Promise<void> {
 		await vscode.debug.stopDebugging();
+		if (vscode.debug.activeDebugSession !== undefined || started.some((session) => !terminated.has(session.id))) {
+			await waitFor(
+				() => vscode.debug.activeDebugSession === undefined,
+				'all debug sessions to stop',
+				8000
+			);
+		}
+	}
+
+	async function waitForSessionReady(session: vscode.DebugSession): Promise<void> {
 		await waitFor(
-			() => vscode.debug.activeDebugSession === undefined,
-			'all debug sessions to stop',
-			8000
-		).catch(() => undefined);
-		await delay(100);
+			() => initialized.has(session.id) || terminated.has(session.id),
+			`debug adapter for ${session.name} to initialize`
+		);
+		assert.ok(
+			initialized.has(session.id) && !terminated.has(session.id),
+			`session ${session.name} must stay up; a missing adapter ends it immediately`
+		);
 	}
 
 	async function startTraceSession(name: string): Promise<vscode.DebugSession> {
@@ -260,6 +290,7 @@ suite('CodeTracer session lifetime', () => {
 		);
 		const session = started.find((candidate) => !before.has(candidate.id) && candidate.name === name);
 		assert.ok(session, `session ${name} should be recorded`);
+		await waitForSessionReady(session!);
 		return session!;
 	}
 
@@ -267,31 +298,34 @@ suite('CodeTracer session lifetime', () => {
 		this.timeout(30000);
 		await activateExtension();
 
+		const testHome = process.env.CT_TEST_HOME;
+		assert.ok(testHome, 'vscode-test must redirect HOME to a temporary folder');
+		assert.strictEqual(
+			path.resolve(os.homedir()),
+			path.resolve(testHome),
+			'os.homedir() must be the temporary test HOME, not the user home'
+		);
+
 		fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-session-lifetime-'));
 		traceFolder = path.join(fixtureRoot, 'trace');
 		fs.mkdirSync(traceFolder);
 		fs.writeFileSync(path.join(traceFolder, 'main.py'), 'print(1)\n');
-		dummyCt = path.join(fixtureRoot, 'ct');
-		fs.writeFileSync(dummyCt, '#!/bin/sh\nexit 0\n');
+		dummyCt = path.join(fixtureRoot, process.platform === 'win32' ? 'ct.exe' : 'ct');
+		fs.writeFileSync(dummyCt, '');
 		fs.chmodSync(dummyCt, 0o755);
-		const adapterSrc = path.join(__dirname, '..', '..', 'backend', 'replay-server');
-		if (fs.existsSync(adapterSrc)) {
-			fs.copyFileSync(adapterSrc, path.join(fixtureRoot, 'replay-server'));
-			fs.chmodSync(path.join(fixtureRoot, 'replay-server'), 0o755);
-		}
-
-		const storeDir = path.join(os.homedir(), '.local', 'share', 'codetracer', 'session-lifetime-trace');
-		fs.mkdirSync(storeDir, { recursive: true });
-		fs.writeFileSync(path.join(storeDir, 'main.py'), 'print(1)\n');
-
-		await vscode.workspace.getConfiguration('codetracer').update(
-			'runnablePath',
-			dummyCt,
-			vscode.ConfigurationTarget.Global
+		// Always the stand-in, even when a real replay-server is present: these
+		// folders contain no recording, and a real backend would fail the launch.
+		const adapterSrc = path.join(
+			process.env.CT_CHECKOUT_ROOT ?? path.join(__dirname, '..', '..'),
+			'test',
+			'dap-dummy-adapter.js'
 		);
-		// runnablePath change re-registers commands; wait until the real
-		// toggle handler is in place rather than the missing-executable stub.
-		await delay(300);
+		fs.copyFileSync(adapterSrc, path.join(fixtureRoot, 'replay-server.js'));
+
+		const storeRoot = path.join(os.homedir(), '.local', 'share', 'codetracer');
+		fs.mkdirSync(storeRoot, { recursive: true });
+		storeTraceDir = fs.mkdtempSync(path.join(storeRoot, 'trace-'));
+		fs.writeFileSync(path.join(storeTraceDir, 'main.py'), 'print(1)\n');
 
 		startListener = vscode.debug.onDidStartDebugSession((session) => {
 			if (session.type === 'codetracer-debug') {
@@ -301,6 +335,47 @@ suite('CodeTracer session lifetime', () => {
 		terminateListener = vscode.debug.onDidTerminateDebugSession((session) => {
 			terminated.add(session.id);
 		});
+		trackerFactory = vscode.debug.registerDebugAdapterTrackerFactory('codetracer-debug', {
+			createDebugAdapterTracker(session) {
+				return {
+					onDidSendMessage(message: { type?: string; event?: string }) {
+						if (message?.type === 'event' && message.event === 'initialized') {
+							initialized.add(session.id);
+						}
+					},
+				};
+			},
+		});
+
+		const extension = vscode.extensions.getExtension(EXTENSION_ID);
+		const hostPath = path.join(extension!.extensionPath, 'media', 'vscode_host.js');
+		assert.ok(fs.existsSync(hostPath), `session host stand-in missing at ${hostPath}`);
+		assert.ok(
+			fs.existsSync(path.join(fixtureRoot, 'replay-server.js')),
+			'stand-in adapter must sit beside the dummy ct binary'
+		);
+		assert.ok(
+			fs.readdirSync(storeRoot).length > 0,
+			`temporary trace store is empty: ${storeRoot}`
+		);
+
+		await vscode.workspace.getConfiguration('codetracer').update(
+			'runnablePath',
+			dummyCt,
+			vscode.ConfigurationTarget.Global
+		);
+		await waitFor(
+			() => vscode.workspace.getConfiguration('codetracer').get('runnablePath') === dummyCt,
+			'runnablePath to apply'
+		);
+		// Direct startDebugging needs the adapter path from runnablePath, not
+		// the toggle command. Probe that the stand-in adapter actually starts.
+		const probe = await startTraceSession('setup-probe');
+		await vscode.debug.stopDebugging(probe);
+		await waitFor(() => terminated.has(probe.id), 'the setup probe session to end');
+		started.length = 0;
+		terminated.clear();
+		initialized.clear();
 	});
 
 	suiteTeardown(async function () {
@@ -311,6 +386,7 @@ suite('CodeTracer session lifetime', () => {
 			originalStartDebugging;
 		startListener?.dispose();
 		terminateListener?.dispose();
+		trackerFactory?.dispose();
 		await stopAllSessions();
 		await vscode.workspace.getConfiguration('codetracer').update(
 			'runnablePath',
@@ -330,16 +406,16 @@ suite('CodeTracer session lifetime', () => {
 		if (fixtureRoot) {
 			fs.rmSync(fixtureRoot, { recursive: true, force: true });
 		}
-		fs.rmSync(path.join(os.homedir(), '.local', 'share', 'codetracer', 'session-lifetime-trace'), {
-			recursive: true,
-			force: true,
-		});
+		if (storeTraceDir) {
+			fs.rmSync(storeTraceDir, { recursive: true, force: true });
+		}
 	});
 
 	setup(async function () {
 		this.timeout(20000);
 		started.length = 0;
 		terminated.clear();
+		initialized.clear();
 		await stopAllSessions();
 	});
 
@@ -348,10 +424,8 @@ suite('CodeTracer session lifetime', () => {
 		const first = await startTraceSession('session-one');
 		await vscode.debug.stopDebugging(first);
 		await waitFor(() => terminated.has(first.id), 'the first session to end');
-		await delay(200);
 
 		const second = await startTraceSession('session-two');
-		await delay(400);
 		assert.ok(
 			!terminated.has(second.id),
 			'the second session must stay up; a missing debug adapter factory ends it immediately'
@@ -363,57 +437,41 @@ suite('CodeTracer session lifetime', () => {
 		this.timeout(20000);
 		const first = await startTraceSession('concurrent-first');
 		const second = await startTraceSession('concurrent-second');
-		await delay(300);
 		assert.ok(!terminated.has(first.id), 'the first session should still be running');
 		assert.ok(!terminated.has(second.id), 'the second session should still be running');
 
 		await vscode.debug.stopDebugging(second);
 		await waitFor(() => terminated.has(second.id), 'the second session to end');
-		await delay(400);
 		assert.ok(
 			!terminated.has(first.id),
 			'ending the second session must not stop the first'
 		);
+		assert.strictEqual(vscode.debug.activeDebugSession?.id, first.id);
 	});
 
 	test('a failed start is followed by a successful start', async function () {
 		this.timeout(20000);
-		(vscode.window as unknown as { showQuickPick: typeof vscode.window.showQuickPick }).showQuickPick =
-			(async (items: unknown) => {
-				const list = await Promise.resolve(items as Array<{ fullPath?: string }>);
-				return list[0];
-			}) as unknown as typeof vscode.window.showQuickPick;
-
-		let failNextStart = true;
-		(vscode.debug as unknown as { startDebugging: typeof vscode.debug.startDebugging }).startDebugging =
-			(async (folder, nameOrConfig, parentOrOptions) => {
-				if (failNextStart) {
-					failNextStart = false;
-					return false;
-				}
-				return originalStartDebugging(folder, nameOrConfig as never, parentOrOptions as never);
-			}) as typeof vscode.debug.startDebugging;
-
+		// The middleware stand-in reads this and makes the next startDebugging
+		// return false. A test-side assignment of vscode.debug.startDebugging
+		// does not reach the extension's copy of the API.
+		(globalThis as { __ctFailNextStart?: boolean }).__ctFailNextStart = true;
 		try {
+			await waitForAsync(async () => {
+				const commands = await vscode.commands.getCommands(true);
+				return commands.includes('ct-vscode.loadRecentTraces');
+			}, 'loadRecentTraces to be registered');
 			await vscode.commands.executeCommand('ct-vscode.loadRecentTraces');
-			await delay(200);
 			assert.strictEqual(
 				started.length,
 				0,
 				'the forced startDebugging failure must not open a session'
 			);
 
-			(vscode.debug as unknown as { startDebugging: typeof vscode.debug.startDebugging }).startDebugging =
-				originalStartDebugging;
 			await vscode.commands.executeCommand('ct-vscode.loadRecentTraces');
 			await waitFor(() => started.length === 1, 'a session to start after the failed attempt');
-			await delay(300);
-			assert.ok(!terminated.has(started[0].id), 'the session started after a failure must stay up');
+			await waitForSessionReady(started[0]);
 		} finally {
-			(vscode.window as unknown as { showQuickPick: typeof vscode.window.showQuickPick }).showQuickPick =
-				originalQuickPick;
-			(vscode.debug as unknown as { startDebugging: typeof vscode.debug.startDebugging }).startDebugging =
-				originalStartDebugging;
+			(globalThis as { __ctFailNextStart?: boolean }).__ctFailNextStart = false;
 		}
 	});
 
@@ -422,7 +480,6 @@ suite('CodeTracer session lifetime', () => {
 		const session = await startTraceSession('commands-session');
 		await vscode.debug.stopDebugging(session);
 		await waitFor(() => terminated.has(session.id), 'the session to end');
-		await delay(300);
 
 		const commands = await vscode.commands.getCommands(true);
 		for (const command of PANEL_COMMANDS) {
@@ -440,25 +497,116 @@ suite('CodeTracer session lifetime', () => {
 		const cfg = vscode.workspace.getConfiguration('codetracer');
 		await cfg.update('marketingListenerPort', portA, vscode.ConfigurationTarget.Global);
 		await cfg.update('marketingListenerEnabled', true, vscode.ConfigurationTarget.Global);
-		let listeningA = false;
-		for (let i = 0; i < 40 && !listeningA; i++) {
-			listeningA = await canConnect(portA);
-			if (!listeningA) {
-				await delay(50);
-			}
-		}
-		assert.ok(listeningA, `marketing listener should bind to ${portA}`);
+		await waitForAsync(() => canConnect(portA), `marketing listener should bind to ${portA}`);
 
 		await cfg.update('marketingListenerPort', portB, vscode.ConfigurationTarget.Global);
-		let listeningB = false;
-		for (let i = 0; i < 40 && !listeningB; i++) {
-			listeningB = await canConnect(portB);
-			if (!listeningB) {
-				await delay(50);
-			}
-		}
-		assert.ok(listeningB, `changing the port must move the listener to ${portB}`);
+		await waitForAsync(() => canConnect(portB), `changing the port must move the listener to ${portB}`);
 		assert.strictEqual(await canConnect(portA), false, `the old port ${portA} must be released`);
 	});
+
+	test('a cancelled launch with a failing preLaunchTask does not block the next load', async function () {
+		this.timeout(20000);
+		try {
+			// VS Code runs resolveDebugConfiguration (which sets pending launch
+			// state) and then the preLaunchTask. A missing task cancels the
+			// launch; in the test host that surfaces as a rejected dialog
+			// rather than `false`.
+			let cancelled = false;
+			try {
+				cancelled = !(await vscode.debug.startDebugging(undefined, {
+					type: 'codetracer-debug',
+					request: 'launch',
+					name: 'cancelled-prelaunch',
+					cwd: fixtureRoot,
+					traceFolder,
+					preLaunchTask: 'codetracer-missing-prelaunch-task',
+				}));
+			} catch {
+				cancelled = true;
+			}
+			assert.ok(cancelled, 'a missing preLaunchTask must cancel the launch before a session exists');
+			assert.strictEqual(
+				started.length,
+				0,
+				'the cancelled launch must not open a CodeTracer session'
+			);
+
+			await waitForAsync(async () => {
+				const commands = await vscode.commands.getCommands(true);
+				return commands.includes('ct-vscode.loadRecentTraces');
+			}, 'loadRecentTraces to be registered');
+			await vscode.commands.executeCommand('ct-vscode.loadRecentTraces');
+			await waitFor(
+				() => started.length === 1,
+				'a session to start after the cancelled preLaunchTask'
+			);
+			await waitForSessionReady(started[0]);
+		} finally {
+			(vscode.window as unknown as { showQuickPick: typeof vscode.window.showQuickPick }).showQuickPick =
+				originalQuickPick;
+		}
+	});
+
+	test('two quick marketing port changes leave only the last port listening', async function () {
+		this.timeout(20000);
+		const portA = await pickPort();
+		const portB = await pickPort();
+		const portC = await pickPort();
+		const cfg = vscode.workspace.getConfiguration('codetracer');
+		await cfg.update('marketingListenerPort', portA, vscode.ConfigurationTarget.Global);
+		await cfg.update('marketingListenerEnabled', true, vscode.ConfigurationTarget.Global);
+		await waitForAsync(() => canConnect(portA), `marketing listener should bind to ${portA}`);
+
+		// Hold bind() so two configuration-driven rebinds overlap the way two
+		// quick settings edits do. Without a queue, a fast machine can finish
+		// B before C starts and hide the race.
+		const pendingBinds: Array<() => void> = [];
+		const originalListen = net.Server.prototype.listen;
+		(net.Server.prototype as unknown as { listen: typeof originalListen }).listen =
+			function (this: net.Server, ...args: unknown[]) {
+				pendingBinds.push(() => {
+					(originalListen as unknown as (...listenArgs: unknown[]) => net.Server).apply(this, args);
+				});
+				return this;
+			} as typeof originalListen;
+
+		try {
+			const toB = cfg.update('marketingListenerPort', portB, vscode.ConfigurationTarget.Global);
+			const toC = Promise.resolve(toB).then(() =>
+				cfg.update('marketingListenerPort', portC, vscode.ConfigurationTarget.Global)
+			);
+			await toC;
+			await waitFor(() => pendingBinds.length > 0, 'a marketing listener bind to start');
+			const drainDeadline = Date.now() + 5000;
+			while (Date.now() < drainDeadline) {
+				while (pendingBinds.length > 0) {
+					pendingBinds.shift()?.();
+				}
+				await delay(50);
+				if (pendingBinds.length === 0) {
+					await delay(50);
+					if (pendingBinds.length === 0) {
+						break;
+					}
+				}
+			}
+		} finally {
+			(net.Server.prototype as unknown as { listen: typeof originalListen }).listen = originalListen;
+			while (pendingBinds.length > 0) {
+				pendingBinds.shift()?.();
+			}
+		}
+
+		await waitForAsync(() => canConnect(portC), `the last port change must bind the listener to ${portC}`);
+		assert.strictEqual(await canConnect(portA), false, `port ${portA} must be released`);
+		assert.strictEqual(await canConnect(portB), false, `port ${portB} must be released`);
+
+		await cfg.update('marketingListenerEnabled', false, vscode.ConfigurationTarget.Global);
+		await waitForAsync(
+			async () => !(await canConnect(portC)),
+			'disabling the listener must stop the socket that is actually bound'
+		);
+	});
 });
+
 

@@ -16,6 +16,7 @@ import { defineConfig } from '@vscode/test-cli';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { prepareVsCodeTest } from './test/prepare-vscode-test.mjs';
 
 const EXECUTABLE_VAR = 'VSCODE_INSIDERS_EXECUTABLE';
 const LAUNCHER_VAR = 'VSCODE_INSIDERS_PATH';
@@ -80,43 +81,18 @@ function installation() {
 	return {};
 }
 
-/**
- * Session-lifetime tests start real `codetracer-debug` sessions. A
- * TypeScript-only tree has no Nim host, no middleware, and no replay-server,
- * so install stand-ins when those artefacts are missing. A full `just build`
- * is left untouched.
- */
-function installTestDoublesIfNeeded() {
-	const root = path.dirname(fileURLToPath(import.meta.url));
-	const hostPath = path.join(root, 'media', 'vscode_host.js');
-	if (!fs.existsSync(hostPath)) {
-		fs.mkdirSync(path.dirname(hostPath), { recursive: true });
-		fs.copyFileSync(path.join(root, 'test', 'vscode-host-stub.js'), hostPath);
-	}
-	const middlewarePath = path.join(root, 'out', 'ct_vscode.js');
-	let middleware = '';
-	try {
-		middleware = fs.readFileSync(middlewarePath, 'utf8');
-	} catch {
-		middleware = '';
-	}
-	if (!middleware.includes('getRecentTraces')) {
-		fs.mkdirSync(path.dirname(middlewarePath), { recursive: true });
-		fs.copyFileSync(path.join(root, 'test', 'ct-vscode-stub.js'), middlewarePath);
-	}
-	const adapterPath = path.join(root, 'backend', 'replay-server');
-	if (!fs.existsSync(adapterPath)) {
-		fs.mkdirSync(path.dirname(adapterPath), { recursive: true });
-		fs.copyFileSync(path.join(root, 'test', 'dap-dummy-adapter.js'), adapterPath);
-		fs.chmodSync(adapterPath, 0o755);
-	}
-}
-
-installTestDoublesIfNeeded();
+const checkoutRoot = path.dirname(fileURLToPath(import.meta.url));
+const prepared = prepareVsCodeTest(checkoutRoot);
 
 export default defineConfig({
 	files: 'out/test/**/*.test.js',
+	extensionDevelopmentPath: prepared.extensionRoot,
+	env: prepared.env,
 	// A run that encounters no tests fails instead of passing.
-	mocha: { failZero: true, timeout: 20000 },
+	mocha: {
+		failZero: true,
+		timeout: 20000,
+		require: path.join(checkoutRoot, 'test', 'checkout-clean-hooks.cjs'),
+	},
 	...installation(),
 });
