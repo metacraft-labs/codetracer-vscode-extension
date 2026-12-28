@@ -74,6 +74,11 @@ export class MarketingListener {
     private readonly port: number = DEFAULT_MARKETING_PORT,
   ) {}
 
+  /** Port this listener was asked to bind. */
+  get requestedPort(): number {
+    return this.port;
+  }
+
   /**
    * Start listening on `127.0.0.1:<port>`. Idempotent — if already
    * listening, returns the existing port. Throws on bind failure.
@@ -185,6 +190,36 @@ export class MarketingListener {
  * `vscode` import is captured from the caller so test code can pass a
  * mock object instead of the real `vscode` namespace.
  */
+/**
+ * Bring the marketing listener in line with the current settings.
+ *
+ * A listener that is already bound is kept only when it is enabled on the
+ * same port. A port change stops the old socket and binds the new one, so
+ * `codetracer.marketingListenerPort` takes effect while the listener runs.
+ */
+export async function reconcileMarketingListener(
+  current: MarketingListener | undefined,
+  enabled: boolean,
+  port: number,
+  create: (port: number) => MarketingListener,
+): Promise<MarketingListener | undefined> {
+  if (!enabled) {
+    if (current) {
+      await current.stop();
+    }
+    return undefined;
+  }
+  if (current && current.requestedPort === port) {
+    return current;
+  }
+  if (current) {
+    await current.stop();
+  }
+  const listener = create(port);
+  await listener.start();
+  return listener;
+}
+
 export function makeVsCodeDispatcher(vscode: typeof import("vscode")): CommandDispatcher {
   return async (frame) => {
     switch (frame.command) {

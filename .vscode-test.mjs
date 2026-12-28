@@ -14,6 +14,9 @@
 //   it downloads a VS Code build into .vscode-test/.
 import { defineConfig } from '@vscode/test-cli';
 import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { prepareVsCodeTest } from './test/prepare-vscode-test.mjs';
 
 const EXECUTABLE_VAR = 'VSCODE_INSIDERS_EXECUTABLE';
 const LAUNCHER_VAR = 'VSCODE_INSIDERS_PATH';
@@ -78,9 +81,18 @@ function installation() {
 	return {};
 }
 
+const checkoutRoot = path.dirname(fileURLToPath(import.meta.url));
+const prepared = prepareVsCodeTest(checkoutRoot);
+
 export default defineConfig({
 	files: 'out/test/**/*.test.js',
+	extensionDevelopmentPath: prepared.extensionRoot,
+	env: prepared.env,
 	// A run that encounters no tests fails instead of passing.
-	mocha: { failZero: true },
+	mocha: {
+		failZero: true,
+		timeout: 20000,
+		require: path.join(checkoutRoot, 'test', 'checkout-clean-hooks.cjs'),
+	},
 	...installation(),
 });
