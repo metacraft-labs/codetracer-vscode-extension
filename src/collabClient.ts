@@ -87,7 +87,7 @@ export interface CollabClientHandlers {
   getCurrentPosition?: () => CollabPosition | null;
   onTracePathDiscovered?: (tracePath: string) => void;
   applyPosition?: (pos: CollabPosition) => void;
-  applyBreakpoint?: (file: string, line: number, present: boolean, condition: string) => void;
+  applyBreakpoint?: (file: string, line: number, present: boolean, condition: string, enabled?: boolean) => void;
   applyTracepoint?: (file: string, line: number, present: boolean) => void;
   applyWatch?: (expression: string, present: boolean) => void;
   applyCalltrace?: (payload: Record<string, unknown>) => void;
@@ -108,18 +108,174 @@ export function surfaceDisplayLabel(surface: string): string {
   return SURFACE_LABELS[key] || (surface ? surface : "Peer");
 }
 
-export function samePathOrBasename(a: string, b: string): boolean {
-  const na = String(a || "").replace(/\\/g, "/");
-  const nb = String(b || "").replace(/\\/g, "/");
+/** Roots used to compare shared-session paths that live under different checkout folders. */
+export interface CollabPathMatchOptions {
+  /** Workspace folders and/or the trace source root, when known. */
+  roots?: string[];
+  /**
+   * Local candidates when resolving a remote path. Bare-name matching is
+   * allowed only when this list has exactly one file with that name.
+   */
+  candidates?: string[];
+}
+
+function normalizeCollabPath(filePath: string): string {
+  return String(filePath || "").replace(/\\/g, "/").replace(/\/+$/, "");
+}
+
+function collabPathSegments(filePath: string): string[] {
+  const norm = normalizeCollabPath(filePath);
+  if (!norm) {
+    return [];
+  }
+  return norm.split("/").filter((part) => part.length > 0);
+}
+
+function collabPathHasFolder(filePath: string): boolean {
+  return collabPathSegments(filePath).length > 1;
+}
+
+function relativeToRoot(filePath: string, root: string): string | null {
+  const file = normalizeCollabPath(filePath);
+  const base = normalizeCollabPath(root);
+  if (!file || !base) {
+    return null;
+  }
+  if (file === base) {
+    return "";
+  }
+  const prefix = `${base}/`;
+  if (file.startsWith(prefix)) {
+    return file.slice(prefix.length);
+  }
+  return null;
+}
+
+function stripKnownRoots(filePath: string, roots: string[]): string {
+  for (const root of roots) {
+    const rel = relativeToRoot(filePath, root);
+    if (rel) {
+      return rel;
+    }
+  }
+  return normalizeCollabPath(filePath);
+}
+
+function commonTailLength(a: string, b: string): number {
+  const sa = collabPathSegments(a);
+  const sb = collabPathSegments(b);
+  let n = 0;
+  while (
+    n < sa.length &&
+    n < sb.length &&
+    sa[sa.length - 1 - n] === sb[sb.length - 1 - n]
+  ) {
+    n += 1;
+  }
+  return n;
+}
+
+/**
+ * True when two shared-session paths name the same source file.
+ *
+ * Peers keep the project in different folders, so a full-path compare is
+ * too strict and a basename compare is too loose (`/proj/a/main.py` vs
+ * `/proj/b/main.py`). The rule is:
+ * 1. identical paths match;
+ * 2. when a workspace folder or trace source root is known, equal paths
+ *    relative to that root match;
+ * 3. otherwise the longest common tail wins, and a tail longer than the
+ *    bare file name is enough (`src/main.py`);
+ * 4. the bare name is used only when one side has no folder, or when
+ *    `candidates` contains exactly one file with that name.
+ */
+export function samePathOrBasename(
+  a: string,
+  b: string,
+  options?: CollabPathMatchOptions,
+): boolean {
+  const na = normalizeCollabPath(a);
+  const nb = normalizeCollabPath(b);
   if (!na || !nb) {
     return false;
   }
   if (na === nb) {
     return true;
   }
-  const ba = na.split("/").pop();
-  const bb = nb.split("/").pop();
-  return Boolean(ba && bb && ba === bb);
+
+  const roots = (options?.roots ?? []).map(normalizeCollabPath).filter(Boolean);
+  if (roots.length > 0) {
+    const ra = stripKnownRoots(na, roots);
+    const rb = stripKnownRoots(nb, roots);
+    if (ra && rb && ra === rb) {
+      return true;
+    }
+  }
+
+  const tail = commonTailLength(na, nb);
+  if (tail >= 2) {
+    return true;
+  }
+  if (tail < 1) {
+    return false;
+  }
+
+  const base = collabPathSegments(na).pop();
+  if (!collabPathHasFolder(na) || !collabPathHasFolder(nb)) {
+    if (options?.candidates && options.candidates.length > 0 && base) {
+      const named = options.candidates.filter((c) => collabPathSegments(c).pop() === base);
+      return named.length === 1;
+    }
+    return true;
+  }
+
+  if (options?.candidates && options.candidates.length > 0 && base) {
+    const named = options.candidates.filter((c) => collabPathSegments(c).pop() === base);
+    return named.length === 1 && named.some((c) => normalizeCollabPath(c) === na || normalizeCollabPath(c) === nb);
+  }
+  return false;
+}
+
+/**
+ * Choose the local path that corresponds to `remotePath`.
+ * Returns undefined when the match is ambiguous.
+ */
+export function pickCollabPath(
+  remotePath: string,
+  candidates: string[],
+  roots: string[] = [],
+): string | undefined {
+  const remote = normalizeCollabPath(remotePath);
+  const unique = [...new Set(candidates.map(normalizeCollabPath).filter(Boolean))];
+  if (!remote || unique.length === 0) {
+    return undefined;
+  }
+
+  const exact = unique.filter((c) => c === remote);
+  if (exact.length === 1) {
+    return candidates.find((c) => normalizeCollabPath(c) === exact[0]);
+  }
+
+  const options: CollabPathMatchOptions = { roots, candidates: unique };
+  const matched = unique.filter((c) => samePathOrBasename(c, remote, options));
+  if (matched.length !== 1) {
+    if (matched.length > 1) {
+      let bestTail = 0;
+      for (const c of matched) {
+        bestTail = Math.max(bestTail, commonTailLength(c, remote));
+      }
+      const best = matched.filter((c) => commonTailLength(c, remote) === bestTail);
+      if (best.length === 1 && bestTail >= 1) {
+        return candidates.find((c) => normalizeCollabPath(c) === best[0]);
+      }
+    }
+    return undefined;
+  }
+  return candidates.find((c) => normalizeCollabPath(c) === matched[0]);
+}
+
+function pathsReferToSameFile(a: string, b: string, pool: string[]): boolean {
+  return samePathOrBasename(a, b, { candidates: pool });
 }
 
 /**
@@ -846,9 +1002,23 @@ export class CollabClient {
     });
   }
 
-  public emitBreakpoint(file: string, line: number, present: boolean, condition = ""): boolean {
+  /**
+   * Share a local breakpoint change.
+   *
+   * `present` means the breakpoint still exists. Enable/disable is a
+   * separate `enabled` flag on `breakpoint_set` so a disabled breakpoint
+   * stays on the peer instead of being removed. Older peers that ignore
+   * `enabled` still see a set breakpoint (`enabled` defaults to true).
+   */
+  public emitBreakpoint(
+    file: string,
+    line: number,
+    present: boolean,
+    condition = "",
+    enabled = true,
+  ): boolean {
     if (present) {
-      return this.emitOp("breakpoint_set", { file, line, enabled: true, condition });
+      return this.emitOp("breakpoint_set", { file, line, enabled: Boolean(enabled), condition });
     }
     return this.emitOp("breakpoint_remove", { file, line });
   }
@@ -989,7 +1159,8 @@ export class CollabClient {
     if (!file || line <= 0) {
       return;
     }
-    const idx = this.sharedBreakpoints.findIndex((b) => samePathOrBasename(b.file, file) && b.line === line);
+    const pool = this.sharedBreakpoints.map((b) => b.file).concat(file);
+    const idx = this.sharedBreakpoints.findIndex((b) => pathsReferToSameFile(b.file, file, pool) && b.line === line);
     const entry: CollabBreakpoint = { file, line, enabled, condition };
     if (idx >= 0) {
       this.sharedBreakpoints[idx] = entry;
@@ -1002,8 +1173,9 @@ export class CollabClient {
     if (!file || line <= 0) {
       return;
     }
+    const pool = this.sharedBreakpoints.map((b) => b.file).concat(file);
     this.sharedBreakpoints = this.sharedBreakpoints.filter(
-      (b) => !(samePathOrBasename(b.file, file) && b.line === line),
+      (b) => !(pathsReferToSameFile(b.file, file, pool) && b.line === line),
     );
   }
 
@@ -1056,7 +1228,8 @@ export class CollabClient {
 
     this.withRemoteGuard(() => {
       for (const bp of this.sharedBreakpoints) {
-        this.handlers.applyBreakpoint?.(bp.file, bp.line, bp.enabled, bp.condition);
+        // `present` is true: a disabled snapshot breakpoint is still set.
+        this.handlers.applyBreakpoint?.(bp.file, bp.line, true, bp.condition, bp.enabled);
       }
       for (const tp of this.sharedTracepoints) {
         this.handlers.applyTracepoint?.(tp.file, tp.line, true);
@@ -1110,7 +1283,7 @@ export class CollabClient {
       const condition = String(p.condition ?? "");
       this.upsertLocalBreakpoint(file, line, enabled, condition);
       this.withRemoteGuard(() => {
-        this.handlers.applyBreakpoint?.(file, line, enabled, condition);
+        this.handlers.applyBreakpoint?.(file, line, true, condition, enabled);
       });
       this.notifyState();
       return;
@@ -1132,12 +1305,14 @@ export class CollabClient {
       const line = Number(p.line ?? 0);
       const present = kind === "tracepoint_set";
       if (present) {
-        if (!this.sharedTracepoints.some((t) => samePathOrBasename(t.file, file) && t.line === line)) {
+        const pool = this.sharedTracepoints.map((t) => t.file).concat(file);
+        if (!this.sharedTracepoints.some((t) => pathsReferToSameFile(t.file, file, pool) && t.line === line)) {
           this.sharedTracepoints.push({ file, line });
         }
       } else {
+        const pool = this.sharedTracepoints.map((t) => t.file).concat(file);
         this.sharedTracepoints = this.sharedTracepoints.filter(
-          (t) => !(samePathOrBasename(t.file, file) && t.line === line),
+          (t) => !(pathsReferToSameFile(t.file, file, pool) && t.line === line),
         );
       }
       this.withRemoteGuard(() => {
