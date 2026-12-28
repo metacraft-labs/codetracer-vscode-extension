@@ -11,6 +11,7 @@ import {
   CollabPosition,
   normalizeCollabTarget,
   samePathOrBasename,
+  collabUsablePositionFile,
   surfaceDisplayLabel,
 } from "../collabClient";
 import type { CodeTracerExtensionExports } from "../extension";
@@ -79,6 +80,7 @@ function decodeMaskedFrames(buf: Buffer): { frames: string[]; rest: Buffer } {
 async function startMockCollabHub(opts?: {
   breakpoints?: Array<Record<string, unknown>>;
   tracepoints?: Array<{ file: string; line: number }>;
+  tracePath?: string;
 }): Promise<{
   port: number;
   receivedOps: Array<Record<string, unknown>>;
@@ -169,7 +171,7 @@ async function startMockCollabHub(opts?: {
             type: "snapshot",
             roomId: "test-room",
             revision,
-            tracePath: "/tmp/demo/trace",
+            tracePath: opts?.tracePath ?? "/tmp/demo/trace",
             participants: serializePeers(),
             state,
           });
@@ -375,7 +377,9 @@ suite("CodeTracer Collaboration Suite", () => {
     // not: `/proj/a/main.py` and `/proj/b/main.py` are different files.
     assert.strictEqual(samePathOrBasename("/proj/a/main.py", "/proj/b/main.py"), false);
     assert.strictEqual(
-      samePathOrBasename("/home/alice/proj/src/main.py", "/home/bob/work/src/main.py"),
+      samePathOrBasename("/home/alice/proj/src/main.py", "/home/bob/work/src/main.py", {
+        roots: ["/home/alice/proj", "/home/bob/work"],
+      }),
       true,
     );
     // A bare name (no folder) still matches the one file of that name.
@@ -596,21 +600,421 @@ suite("CodeTracer Collaboration Suite", () => {
       // tail `a/main.py` rather than the first open `main.py`.
       await vscode.window.showTextDocument(uriB, { preview: false });
       await vscode.window.showTextDocument(uriA, { preview: false });
+      // Line 2 on fileA was already added as a disabled breakpoint above, so
+      // waiting for that breakpoint to exist would pass if this operation
+      // were ignored. Line 3 is absent until the remote set lands, and the
+      // wait requires it to be enabled.
       hub.broadcastOp({
-        opId: "desktop-1:6",
+        opId: "desktop-1:6b",
         actorId: "desktop-1",
         surface: "desktop",
         kind: "breakpoint_set",
-        payload: { file: "/other-peer/a/main.py", line: 2, enabled: true, condition: "" },
+        payload: { file: "/other-peer/a/main.py", line: 3, enabled: true, condition: "" },
       });
       await waitUntil(() =>
-        sourceBreakpoints().some((bp) => bp.location.uri.fsPath === fileA && bp.location.range.start.line === 1),
+        sourceBreakpoints().some((bp) =>
+          bp.location.uri.fsPath === fileA &&
+          bp.location.range.start.line === 2 &&
+          bp.enabled === true
+        ),
       );
       assert.ok(
-        !sourceBreakpoints().some((bp) => bp.location.uri.fsPath === fileB && bp.location.range.start.line === 1),
+        !sourceBreakpoints().some((bp) => bp.location.uri.fsPath === fileB && bp.location.range.start.line === 2),
         "breakpoint must not land on the other folder's main.py",
       );
     } finally {
+      api.leaveCollabSession();
+      await vscode.debug.removeBreakpoints([...vscode.debug.breakpoints]);
+      await hub.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a recording-machine path is used only when that file exists here", () => {
+    assert.strictEqual(collabUsablePositionFile("/rec/src/main.py", false), undefined);
+    assert.strictEqual(collabUsablePositionFile("/rec/src/main.py", true), "/rec/src/main.py");
+    assert.strictEqual(collabUsablePositionFile("", true), undefined);
+  });
+
+  test("samePathOrBasename table: roots, checkouts, bare names, Windows and macOS", () => {
+    const rows: Array<{
+      name: string;
+      a: string;
+      b: string;
+      roots?: string[];
+      candidates?: string[];
+      platform?: NodeJS.Platform;
+      same: boolean;
+    }> = [
+      {
+        name: "same root, same relative path",
+        a: "/proj/src/main.py",
+        b: "/proj/src/main.py",
+        roots: ["/proj"],
+        same: true,
+      },
+      {
+        name: "same known root, different folders",
+        a: "/proj/a/src/main.py",
+        b: "/proj/b/src/main.py",
+        roots: ["/proj"],
+        same: false,
+      },
+      {
+        name: "different roots, different relative paths",
+        a: "/proj/a/src/main.py",
+        b: "/proj/b/lib/util.py",
+        roots: ["/proj/a", "/proj/b"],
+        same: false,
+      },
+      {
+        name: "different checkouts, same relative path",
+        a: "/home/alice/checkout/src/main.py",
+        b: "/home/bob/other/src/main.py",
+        roots: ["/home/alice/checkout", "/home/bob/other"],
+        same: true,
+      },
+      {
+        name: "bare name matches the only candidate",
+        a: "main.py",
+        b: "/peer/project/main.py",
+        candidates: ["/peer/project/main.py"],
+        same: true,
+      },
+      {
+        name: "bare name does not match when two candidates share it",
+        a: "main.py",
+        b: "/peer/project/main.py",
+        candidates: ["/peer/project/main.py", "/other/main.py"],
+        same: false,
+      },
+      {
+        name: "Windows drive letter, backslash and slash",
+        a: "C:\\proj\\src\\main.py",
+        b: "C:/proj/src/main.py",
+        roots: ["C:\\proj"],
+        platform: "win32",
+        same: true,
+      },
+      {
+        name: "Windows different folders under the same drive root",
+        a: "C:\\proj\\a\\src\\main.py",
+        b: "C:/proj/b/src/main.py",
+        roots: ["C:/proj"],
+        platform: "win32",
+        same: false,
+      },
+      {
+        name: "Windows letter case",
+        a: "C:\\Proj\\Src\\Main.py",
+        b: "c:/proj/src/main.py",
+        roots: ["C:\\Proj"],
+        platform: "win32",
+        same: true,
+      },
+      {
+        name: "macOS letter case",
+        a: "/Users/Me/Proj/Src/Main.py",
+        b: "/users/me/proj/src/main.py",
+        roots: ["/Users/Me/Proj"],
+        platform: "darwin",
+        same: true,
+      },
+      {
+        name: "Linux letter case stays distinct",
+        a: "/home/me/Proj/src/main.py",
+        b: "/home/me/proj/src/main.py",
+        roots: ["/home/me/Proj"],
+        platform: "linux",
+        same: false,
+      },
+    ];
+
+    for (const row of rows) {
+      assert.strictEqual(
+        samePathOrBasename(row.a, row.b, {
+          roots: row.roots,
+          candidates: row.candidates,
+          platform: row.platform,
+        }),
+        row.same,
+        row.name,
+      );
+    }
+  });
+
+  test("with a known root, removing one folder's breakpoint leaves the other", async function () {
+    this.timeout(10000);
+    const hub = await startMockCollabHub({
+      breakpoints: [
+        { file: "/proj/a/src/main.py", line: 3, enabled: true, condition: "" },
+        { file: "/proj/b/src/main.py", line: 3, enabled: true, condition: "" },
+      ],
+    });
+    const client = new CollabClient({
+      isReady: () => true,
+      getPathRoots: () => ["/proj"],
+    }, "vscode");
+
+    try {
+      assert.strictEqual(
+        client.connect(`ws://127.0.0.1:${hub.port}/collab/ws/test-room`, { displayName: "VS Code" }),
+        true,
+      );
+      await waitUntil(() => client.getState().connected && client.getState().sharedBreakpoints.length === 2);
+      hub.broadcastOp({
+        opId: "desktop-1:20",
+        actorId: "desktop-1",
+        surface: "desktop",
+        kind: "breakpoint_remove",
+        payload: { file: "/proj/a/src/main.py", line: 3 },
+      });
+      await waitUntil(() =>
+        client.getState().sharedBreakpoints.length === 1 &&
+        client.getState().sharedBreakpoints[0].file === "/proj/b/src/main.py",
+      );
+      assert.strictEqual(client.getState().sharedBreakpoints.length, 1);
+      assert.strictEqual(client.getState().sharedBreakpoints[0].file, "/proj/b/src/main.py");
+    } finally {
+      client.dispose();
+      await hub.close();
+    }
+  });
+
+  test("removing a peer path clears the only bare-name breakpoint", async function () {
+    this.timeout(10000);
+    const hub = await startMockCollabHub({
+      breakpoints: [{ file: "main.py", line: 3, enabled: true, condition: "" }],
+    });
+    const client = new CollabClient({ isReady: () => true }, "vscode");
+
+    try {
+      assert.strictEqual(
+        client.connect(`ws://127.0.0.1:${hub.port}/collab/ws/test-room`, { displayName: "VS Code" }),
+        true,
+      );
+      await waitUntil(() => client.getState().connected && client.getState().sharedBreakpoints.length === 1);
+      hub.broadcastOp({
+        opId: "desktop-1:21",
+        actorId: "desktop-1",
+        surface: "desktop",
+        kind: "breakpoint_remove",
+        payload: { file: "/peer/project/main.py", line: 3 },
+      });
+      await waitUntil(() => client.getState().sharedBreakpoints.length === 0);
+      assert.strictEqual(client.getState().sharedBreakpoints.length, 0);
+    } finally {
+      client.dispose();
+      await hub.close();
+    }
+  });
+
+  test("updating a peer path does not add a second bare-name breakpoint", async function () {
+    this.timeout(10000);
+    const hub = await startMockCollabHub({
+      breakpoints: [{ file: "main.py", line: 3, enabled: true, condition: "" }],
+    });
+    const client = new CollabClient({ isReady: () => true }, "vscode");
+
+    try {
+      assert.strictEqual(
+        client.connect(`ws://127.0.0.1:${hub.port}/collab/ws/test-room`, { displayName: "VS Code" }),
+        true,
+      );
+      await waitUntil(() => client.getState().connected && client.getState().sharedBreakpoints.length === 1);
+      hub.broadcastOp({
+        opId: "desktop-1:22",
+        actorId: "desktop-1",
+        surface: "desktop",
+        kind: "breakpoint_set",
+        payload: { file: "/peer/project/main.py", line: 3, enabled: false, condition: "" },
+      });
+      await waitUntil(() =>
+        client.getState().sharedBreakpoints.length === 1 &&
+        client.getState().sharedBreakpoints[0].enabled === false,
+      );
+      assert.strictEqual(client.getState().sharedBreakpoints.length, 1);
+      assert.strictEqual(client.getState().sharedBreakpoints[0].enabled, false);
+    } finally {
+      client.dispose();
+      await hub.close();
+    }
+  });
+
+  test("removing a peer path clears the only bare-name tracepoint", async function () {
+    this.timeout(10000);
+    const hub = await startMockCollabHub({
+      breakpoints: [],
+      tracepoints: [{ file: "main.py", line: 3 }],
+    });
+    const client = new CollabClient({ isReady: () => true }, "vscode");
+
+    try {
+      assert.strictEqual(
+        client.connect(`ws://127.0.0.1:${hub.port}/collab/ws/test-room`, { displayName: "VS Code" }),
+        true,
+      );
+      await waitUntil(() => client.getState().connected && client.getState().sharedTracepoints.length === 1);
+      hub.broadcastOp({
+        opId: "desktop-1:23",
+        actorId: "desktop-1",
+        surface: "desktop",
+        kind: "tracepoint_remove",
+        payload: { file: "/peer/project/main.py", line: 3 },
+      });
+      await waitUntil(() => client.getState().sharedTracepoints.length === 0);
+      assert.strictEqual(client.getState().sharedTracepoints.length, 0);
+    } finally {
+      client.dispose();
+      await hub.close();
+    }
+  });
+
+  test("updating a peer path does not add a second bare-name tracepoint", async function () {
+    this.timeout(10000);
+    const hub = await startMockCollabHub({
+      breakpoints: [],
+      tracepoints: [{ file: "main.py", line: 3 }],
+    });
+    const client = new CollabClient({ isReady: () => true }, "vscode");
+
+    try {
+      assert.strictEqual(
+        client.connect(`ws://127.0.0.1:${hub.port}/collab/ws/test-room`, { displayName: "VS Code" }),
+        true,
+      );
+      await waitUntil(() => client.getState().connected && client.getState().sharedTracepoints.length === 1);
+      hub.broadcastOp({
+        opId: "desktop-1:24",
+        actorId: "desktop-1",
+        surface: "desktop",
+        kind: "tracepoint_set",
+        payload: { file: "/peer/project/main.py", line: 3 },
+      });
+      // The set is a no-op on the list when the paths already match; wait
+      // for a following remove, which only succeeds if the set did not
+      // duplicate the unique bare name into two candidates.
+      hub.broadcastOp({
+        opId: "desktop-1:25",
+        actorId: "desktop-1",
+        surface: "desktop",
+        kind: "tracepoint_remove",
+        payload: { file: "/peer/project/main.py", line: 3 },
+      });
+      await waitUntil(() => client.getState().sharedTracepoints.length === 0);
+      assert.strictEqual(client.getState().sharedTracepoints.length, 0);
+    } finally {
+      client.dispose();
+      await hub.close();
+    }
+  });
+
+  test("a recording path that is not on this disk does not beat the open copy", async function () {
+    this.timeout(20000);
+    const extension = vscode.extensions.getExtension("metacraft-labs.ct-vscode");
+    assert.ok(extension);
+    const api = (await extension!.activate()) as import("../extension").CodeTracerExtensionExports;
+
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ct-collab-open-"));
+    const bundled = path.join(dir, "files", "src", "main.py");
+    fs.mkdirSync(path.dirname(bundled), { recursive: true });
+    fs.writeFileSync(bundled, "print('copy')\nprint('copy2')\nprint('copy3')\n");
+    const missingRecordingPath = path.join(dir, "recording-machine", "src", "main.py");
+    assert.strictEqual(fs.existsSync(missingRecordingPath), false);
+
+    const hub = await startMockCollabHub({ breakpoints: [], tracePath: dir });
+    const sourceBreakpoints = () =>
+      vscode.debug.breakpoints.filter((bp): bp is vscode.SourceBreakpoint => bp instanceof vscode.SourceBreakpoint);
+
+    try {
+      await vscode.debug.removeBreakpoints([...vscode.debug.breakpoints]);
+      await vscode.window.showTextDocument(vscode.Uri.file(bundled), { preview: false });
+      const joined = await api.joinCollabSession(
+        `ws://127.0.0.1:${hub.port}/collab/ws/test-room`,
+        dir,
+        "VS Code",
+      );
+      assert.strictEqual(joined, true);
+      await waitUntil(() => api.getCollabState().connected);
+
+      hub.broadcastOp({
+        opId: "desktop-1:26",
+        actorId: "desktop-1",
+        surface: "desktop",
+        kind: "breakpoint_set",
+        payload: { file: missingRecordingPath, line: 2, enabled: true, condition: "" },
+      });
+      await waitUntil(() =>
+        sourceBreakpoints().some((bp) =>
+          bp.location.uri.fsPath === bundled &&
+          bp.location.range.start.line === 1 &&
+          bp.enabled === true
+        ),
+      );
+      assert.ok(
+        !sourceBreakpoints().some((bp) => bp.location.uri.fsPath === missingRecordingPath),
+        "a path that exists only on the recording machine must not take the breakpoint",
+      );
+    } finally {
+      api.leaveCollabSession();
+      await vscode.debug.removeBreakpoints([...vscode.debug.breakpoints]);
+      await hub.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("path roots are read once when the session starts, not once per breakpoint", async function () {
+    this.timeout(20000);
+    const extension = vscode.extensions.getExtension("metacraft-labs.ct-vscode");
+    assert.ok(extension);
+    const api = (await extension!.activate()) as import("../extension").CodeTracerExtensionExports;
+
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ct-collab-ctfs-"));
+    const ctPath = path.join(dir, "recording.ct");
+    fs.writeFileSync(ctPath, Buffer.alloc(64 * 1024, 7));
+
+    const hub = await startMockCollabHub({ breakpoints: [], tracePath: dir });
+    const fsModule = require("fs") as typeof fs;
+    const origRead = fsModule.readFileSync;
+    let ctReads = 0;
+    fsModule.readFileSync = ((
+      file: fs.PathOrFileDescriptor,
+      options?: unknown,
+    ) => {
+      if (String(file) === ctPath) {
+        ctReads += 1;
+      }
+      return (origRead as (file: fs.PathOrFileDescriptor, options?: unknown) => Buffer | string)(file, options);
+    }) as typeof fs.readFileSync;
+
+    try {
+      const joined = await api.joinCollabSession(
+        `ws://127.0.0.1:${hub.port}/collab/ws/test-room`,
+        dir,
+        "VS Code",
+      );
+      assert.strictEqual(joined, true);
+      await waitUntil(() => api.getCollabState().connected);
+      await waitUntil(() => ctReads >= 1);
+      const readsAfterStart = ctReads;
+
+      for (let i = 0; i < 20; i++) {
+        hub.broadcastOp({
+          opId: `desktop-1:bp-${i}`,
+          actorId: "desktop-1",
+          surface: "desktop",
+          kind: "breakpoint_set",
+          payload: { file: `/peer/src/file${i}.py`, line: 1, enabled: true, condition: "" },
+        });
+      }
+      await waitUntil(() => api.getCollabState().sharedBreakpoints.length === 20);
+      assert.strictEqual(
+        ctReads,
+        readsAfterStart,
+        `the .ct file must not be read again for each breakpoint (start ${readsAfterStart}, after ${ctReads})`,
+      );
+    } finally {
+      fsModule.readFileSync = origRead;
       api.leaveCollabSession();
       await vscode.debug.removeBreakpoints([...vscode.debug.breakpoints]);
       await hub.close();

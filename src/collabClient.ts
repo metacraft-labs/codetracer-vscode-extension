@@ -91,6 +91,8 @@ export interface CollabClientHandlers {
   applyTracepoint?: (file: string, line: number, present: boolean) => void;
   applyWatch?: (expression: string, present: boolean) => void;
   applyCalltrace?: (payload: Record<string, unknown>) => void;
+  /** Workspace folders and the trace source root, cached for the session. */
+  getPathRoots?: () => string[];
 }
 
 const SURFACE_LABELS: Record<string, string> = {
@@ -117,27 +119,76 @@ export interface CollabPathMatchOptions {
    * allowed only when this list has exactly one file with that name.
    */
   candidates?: string[];
+  /**
+   * Path rules for this comparison. Tests pass `win32` or `darwin` so the
+   * table holds on every host; production uses `process.platform`.
+   */
+  platform?: NodeJS.Platform;
 }
 
-function normalizeCollabPath(filePath: string): string {
-  return String(filePath || "").replace(/\\/g, "/").replace(/\/+$/, "");
+function collabPathPlatform(platform?: NodeJS.Platform): "win32" | "darwin" | "linux" {
+  const value = platform ?? process.platform;
+  if (value === "win32" || value === "darwin") {
+    return value;
+  }
+  return "linux";
 }
 
-function collabPathSegments(filePath: string): string[] {
-  const norm = normalizeCollabPath(filePath);
+function normalizeCollabPath(filePath: string, platform?: NodeJS.Platform): string {
+  const os = collabPathPlatform(platform);
+  let norm = String(filePath || "").trim().replace(/\\/g, "/");
+  if (!norm) {
+    return "";
+  }
+  const unc = norm.startsWith("//");
+  norm = norm.replace(/\/{2,}/g, "/");
+  if (unc) {
+    norm = `/${norm}`;
+  }
+  if (norm.length > 1 && norm.endsWith("/") && !/^[A-Za-z]:\/$/.test(norm)) {
+    norm = norm.replace(/\/+$/, "");
+  }
+  // Windows and macOS default volumes compare paths without letter case.
+  if (os === "win32" || os === "darwin") {
+    norm = norm.toLowerCase();
+  }
+  return norm;
+}
+
+function collabPathSegments(filePath: string, platform?: NodeJS.Platform): string[] {
+  const norm = normalizeCollabPath(filePath, platform);
   if (!norm) {
     return [];
   }
   return norm.split("/").filter((part) => part.length > 0);
 }
 
-function collabPathHasFolder(filePath: string): boolean {
-  return collabPathSegments(filePath).length > 1;
+function collabPathIsBare(filePath: string, platform?: NodeJS.Platform): boolean {
+  const segments = collabPathSegments(filePath, platform);
+  return segments.length === 1 && !segments[0].includes(":");
 }
 
-function relativeToRoot(filePath: string, root: string): string | null {
-  const file = normalizeCollabPath(filePath);
-  const base = normalizeCollabPath(root);
+function commonTailLength(a: string, b: string, platform?: NodeJS.Platform): number {
+  const sa = collabPathSegments(a, platform);
+  const sb = collabPathSegments(b, platform);
+  let n = 0;
+  while (
+    n < sa.length &&
+    n < sb.length &&
+    sa[sa.length - 1 - n] === sb[sb.length - 1 - n]
+  ) {
+    n += 1;
+  }
+  return n;
+}
+
+function relativeToRoot(
+  filePath: string,
+  root: string,
+  platform?: NodeJS.Platform,
+): string | null {
+  const file = normalizeCollabPath(filePath, platform);
+  const base = normalizeCollabPath(root, platform);
   if (!file || !base) {
     return null;
   }
@@ -151,51 +202,114 @@ function relativeToRoot(filePath: string, root: string): string | null {
   return null;
 }
 
-function stripKnownRoots(filePath: string, roots: string[]): string {
+function relativeUnderRoots(
+  filePath: string,
+  roots: string[],
+  platform?: NodeJS.Platform,
+): string | null {
+  let best: string | null = null;
+  let bestLen = -1;
   for (const root of roots) {
-    const rel = relativeToRoot(filePath, root);
-    if (rel) {
-      return rel;
+    const rel = relativeToRoot(filePath, root, platform);
+    if (rel === null) {
+      continue;
+    }
+    const rootLen = normalizeCollabPath(root, platform).length;
+    if (rootLen > bestLen) {
+      best = rel;
+      bestLen = rootLen;
     }
   }
-  return normalizeCollabPath(filePath);
+  return best;
 }
 
-function commonTailLength(a: string, b: string): number {
-  const sa = collabPathSegments(a);
-  const sb = collabPathSegments(b);
-  let n = 0;
-  while (
-    n < sa.length &&
-    n < sb.length &&
-    sa[sa.length - 1 - n] === sb[sb.length - 1 - n]
-  ) {
-    n += 1;
+function uniqueBareNameMatch(
+  a: string,
+  b: string,
+  candidates: string[],
+  platform?: NodeJS.Platform,
+): boolean {
+  const baseA = collabPathSegments(a, platform).pop();
+  const baseB = collabPathSegments(b, platform).pop();
+  if (!baseA || baseA !== baseB) {
+    return false;
   }
-  return n;
+  if (candidates.length === 0) {
+    return true;
+  }
+  const named = [...new Set(
+    candidates
+      .map((candidate) => normalizeCollabPath(candidate, platform))
+      .filter((candidate) => collabPathSegments(candidate, platform).pop() === baseA),
+  )];
+  return named.length === 1;
+}
+
+function linuxCaseVariantOfRoot(
+  filePath: string,
+  roots: string[],
+  platform?: NodeJS.Platform,
+): boolean {
+  if (collabPathPlatform(platform) !== "linux") {
+    return false;
+  }
+  const foldedPath = filePath.toLowerCase();
+  return roots.some((root) => {
+    const foldedRoot = root.toLowerCase();
+    return foldedPath === foldedRoot || foldedPath.startsWith(`${foldedRoot}/`);
+  });
+}
+
+function pathMatchesRelative(
+  filePath: string,
+  relative: string,
+  candidates: string[],
+  platform?: NodeJS.Platform,
+): boolean {
+  if (!relative) {
+    return false;
+  }
+  const pathNorm = normalizeCollabPath(filePath, platform);
+  if (pathNorm === relative || pathNorm.endsWith(`/${relative}`)) {
+    return true;
+  }
+  if (collabPathIsBare(pathNorm, platform)) {
+    return uniqueBareNameMatch(pathNorm, relative, candidates, platform);
+  }
+  return false;
 }
 
 /**
  * True when two shared-session paths name the same source file.
  *
- * Peers keep the project in different folders, so a full-path compare is
- * too strict and a basename compare is too loose (`/proj/a/main.py` vs
- * `/proj/b/main.py`). The rule is:
- * 1. identical paths match;
- * 2. when a workspace folder or trace source root is known, equal paths
- *    relative to that root match;
- * 3. otherwise the longest common tail wins, and a tail longer than the
- *    bare file name is enough (`src/main.py`);
- * 4. the bare name is used only when one side has no folder, or when
- *    `candidates` contains exactly one file with that name.
+ * The comparison uses only the strings and the options: it does not look
+ * at the editor or the disk. Peers keep the project in different folders,
+ * so a full-path compare is too strict and a basename compare is too
+ * loose. The rule is:
+ * 1. identical paths match after slash, drive-letter and platform case
+ *    normalisation;
+ * 2. when a workspace folder or trace source root is known, compare the
+ *    whole path relative to that root — `/proj/a/src/main.py` and
+ *    `/proj/b/src/main.py` stay different under root `/proj`;
+ * 3. a path that is not under a known root matches a rooted path when it
+ *    is the same relative path (another checkout) or a bare name;
+ * 4. the bare name is used only when one side has no folder, and only
+ *    when `candidates` is empty or contains exactly one file with that
+ *    name. Callers must not put the incoming operation path into
+ *    `candidates`, or a unique bare name is counted twice;
+ * 5. with no roots and two paths that both contain a folder, only the
+ *    normalised full paths match. After a local file has been resolved,
+ *    callers pass no roots and no candidates so this full-path rule is
+ *    the one that runs.
  */
 export function samePathOrBasename(
   a: string,
   b: string,
   options?: CollabPathMatchOptions,
 ): boolean {
-  const na = normalizeCollabPath(a);
-  const nb = normalizeCollabPath(b);
+  const platform = options?.platform;
+  const na = normalizeCollabPath(a, platform);
+  const nb = normalizeCollabPath(b, platform);
   if (!na || !nb) {
     return false;
   }
@@ -203,37 +317,50 @@ export function samePathOrBasename(
     return true;
   }
 
-  const roots = (options?.roots ?? []).map(normalizeCollabPath).filter(Boolean);
+  const roots = (options?.roots ?? [])
+    .map((root) => normalizeCollabPath(root, platform))
+    .filter(Boolean);
+  const candidates = options?.candidates ?? [];
+
   if (roots.length > 0) {
-    const ra = stripKnownRoots(na, roots);
-    const rb = stripKnownRoots(nb, roots);
-    if (ra && rb && ra === rb) {
-      return true;
+    const ra = relativeUnderRoots(na, roots, platform);
+    const rb = relativeUnderRoots(nb, roots, platform);
+    if (ra !== null && rb !== null) {
+      return Boolean(ra) && ra === rb;
+    }
+    if (ra !== null && rb === null) {
+      if (linuxCaseVariantOfRoot(nb, roots, platform)) {
+        return false;
+      }
+      return pathMatchesRelative(nb, ra, candidates, platform);
+    }
+    if (rb !== null && ra === null) {
+      if (linuxCaseVariantOfRoot(na, roots, platform)) {
+        return false;
+      }
+      return pathMatchesRelative(na, rb, candidates, platform);
     }
   }
 
-  const tail = commonTailLength(na, nb);
-  if (tail >= 2) {
-    return true;
-  }
-  if (tail < 1) {
-    return false;
-  }
-
-  const base = collabPathSegments(na).pop();
-  if (!collabPathHasFolder(na) || !collabPathHasFolder(nb)) {
-    if (options?.candidates && options.candidates.length > 0 && base) {
-      const named = options.candidates.filter((c) => collabPathSegments(c).pop() === base);
-      return named.length === 1;
-    }
-    return true;
-  }
-
-  if (options?.candidates && options.candidates.length > 0 && base) {
-    const named = options.candidates.filter((c) => collabPathSegments(c).pop() === base);
-    return named.length === 1 && named.some((c) => normalizeCollabPath(c) === na || normalizeCollabPath(c) === nb);
+  if (collabPathIsBare(na, platform) || collabPathIsBare(nb, platform)) {
+    return uniqueBareNameMatch(na, nb, candidates, platform);
   }
   return false;
+}
+
+/**
+ * A path from the recording machine is a local candidate only when that
+ * file is present on this disk.
+ */
+export function collabUsablePositionFile(
+  filePath: string | undefined,
+  exists: boolean,
+): string | undefined {
+  const trimmed = String(filePath || "").trim();
+  if (!trimmed || !exists) {
+    return undefined;
+  }
+  return trimmed;
 }
 
 /**
@@ -246,7 +373,7 @@ export function pickCollabPath(
   roots: string[] = [],
 ): string | undefined {
   const remote = normalizeCollabPath(remotePath);
-  const unique = [...new Set(candidates.map(normalizeCollabPath).filter(Boolean))];
+  const unique = [...new Set(candidates.map((c) => normalizeCollabPath(c)).filter(Boolean))];
   if (!remote || unique.length === 0) {
     return undefined;
   }
@@ -258,24 +385,30 @@ export function pickCollabPath(
 
   const options: CollabPathMatchOptions = { roots, candidates: unique };
   const matched = unique.filter((c) => samePathOrBasename(c, remote, options));
-  if (matched.length !== 1) {
-    if (matched.length > 1) {
-      let bestTail = 0;
-      for (const c of matched) {
-        bestTail = Math.max(bestTail, commonTailLength(c, remote));
-      }
-      const best = matched.filter((c) => commonTailLength(c, remote) === bestTail);
-      if (best.length === 1 && bestTail >= 1) {
-        return candidates.find((c) => normalizeCollabPath(c) === best[0]);
-      }
-    }
+  if (matched.length === 1) {
+    return candidates.find((c) => normalizeCollabPath(c) === matched[0]);
+  }
+  if (matched.length > 1) {
     return undefined;
   }
-  return candidates.find((c) => normalizeCollabPath(c) === matched[0]);
+
+  // Candidates outside every known root (for example a checkout opened
+  // from another folder) still resolve when exactly one of them shares a
+  // folder-qualified tail with the remote path.
+  const tailMatched = unique.filter((c) => commonTailLength(c, remote) >= 2);
+  if (tailMatched.length !== 1) {
+    return undefined;
+  }
+  return candidates.find((c) => normalizeCollabPath(c) === tailMatched[0]);
 }
 
-function pathsReferToSameFile(a: string, b: string, pool: string[]): boolean {
-  return samePathOrBasename(a, b, { candidates: pool });
+function pathsReferToSameFile(
+  a: string,
+  b: string,
+  pool: string[],
+  roots: string[],
+): boolean {
+  return samePathOrBasename(a, b, { candidates: pool, roots });
 }
 
 /**
@@ -744,6 +877,14 @@ export class CollabClient {
     return this.applyingRemote;
   }
 
+  private pathRoots(): string[] {
+    try {
+      return this.handlers.getPathRoots?.() ?? [];
+    } catch {
+      return [];
+    }
+  }
+
   public getState(): CollabStateSnapshot {
     return {
       connected: this.connected,
@@ -1159,8 +1300,10 @@ export class CollabClient {
     if (!file || line <= 0) {
       return;
     }
-    const pool = this.sharedBreakpoints.map((b) => b.file).concat(file);
-    const idx = this.sharedBreakpoints.findIndex((b) => pathsReferToSameFile(b.file, file, pool) && b.line === line);
+    const pool = this.sharedBreakpoints.map((b) => b.file);
+    const idx = this.sharedBreakpoints.findIndex((b) =>
+      pathsReferToSameFile(b.file, file, pool, this.pathRoots()) && b.line === line
+    );
     const entry: CollabBreakpoint = { file, line, enabled, condition };
     if (idx >= 0) {
       this.sharedBreakpoints[idx] = entry;
@@ -1173,9 +1316,9 @@ export class CollabClient {
     if (!file || line <= 0) {
       return;
     }
-    const pool = this.sharedBreakpoints.map((b) => b.file).concat(file);
+    const pool = this.sharedBreakpoints.map((b) => b.file);
     this.sharedBreakpoints = this.sharedBreakpoints.filter(
-      (b) => !(pathsReferToSameFile(b.file, file, pool) && b.line === line),
+      (b) => !(pathsReferToSameFile(b.file, file, pool, this.pathRoots()) && b.line === line),
     );
   }
 
@@ -1305,14 +1448,16 @@ export class CollabClient {
       const line = Number(p.line ?? 0);
       const present = kind === "tracepoint_set";
       if (present) {
-        const pool = this.sharedTracepoints.map((t) => t.file).concat(file);
-        if (!this.sharedTracepoints.some((t) => pathsReferToSameFile(t.file, file, pool) && t.line === line)) {
+        const pool = this.sharedTracepoints.map((t) => t.file);
+        if (!this.sharedTracepoints.some((t) =>
+          pathsReferToSameFile(t.file, file, pool, this.pathRoots()) && t.line === line
+        )) {
           this.sharedTracepoints.push({ file, line });
         }
       } else {
-        const pool = this.sharedTracepoints.map((t) => t.file).concat(file);
+        const pool = this.sharedTracepoints.map((t) => t.file);
         this.sharedTracepoints = this.sharedTracepoints.filter(
-          (t) => !(pathsReferToSameFile(t.file, file, pool) && t.line === line),
+          (t) => !(pathsReferToSameFile(t.file, file, pool, this.pathRoots()) && t.line === line),
         );
       }
       this.withRemoteGuard(() => {
