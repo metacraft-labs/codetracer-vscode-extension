@@ -16,31 +16,21 @@ on:
 # codetracer-native-backend's workspace patches in and which both the native
 # recorder's `build-ct-mcr` (its license FFI) and the native backend's
 # `just build` compile, ct-mcr's nimble dependencies, and Nix flake inputs.
-# setup-dev-env hands the job two credentials, both GitHub App installation
-# tokens that expire one hour after they are minted; the codetracer build
-# alone takes over two hours.
+# setup-dev-env leaves no GitHub credential for later steps. So each step that
+# fetches one of them runs inside `refresh-build-auth`, which mints a read-only
+# token for the named repositories, hands it to that step's command alone and
+# revokes it when the command ends. Steps that read public repositories only
+# get no token.
 #
-#   * Nix reads its credential from files under MCL_JOB_CREDENTIALS_DIR.
-#     Passing `app-id` / `app-private-key` to setup-dev-env starts its job
-#     credential broker, which re-mints that token before it expires and
-#     rewrites the files in place, so every `nix` invocation gets a live
-#     token however late it runs.
-#   * The Git CLI credential is an `http.https://github.com/metacraft-labs/
-#     .extraHeader` carried in GIT_CONFIG_* job variables, which the runner
-#     copies into a step when the step starts, so the broker cannot rotate
-#     it. `refresh-build-auth` re-mints it for the steps after it. Each phase
-#     that fetches over Git is therefore a step of its own that starts right
-#     after a refresh, and a phase that would make its last Git fetch more
-#     than about 55 minutes after its refresh is split at a natural boundary
-#     with a refresh before each part (setup-dev-env's README, "How long the
-#     job's Nix credential lives"). Run 45139083018 failed exactly this way:
-#     "Record test traces" built ct-mcr 1 h 41 min after the last refresh,
-#     and Cargo could not fetch lldb-sys.rs.
+# The token expires one hour after it is minted, so a phase that would make its
+# last private fetch later than about 55 minutes after its start is split at a
+# natural boundary. Run 45139083018 failed exactly this way: "Record test
+# traces" built ct-mcr 1 h 41 min after the token was minted, and Cargo could
+# not fetch lldb-sys.rs.
 #
-# The extraHeader reaches only the git CLI; Cargo's built-in libgit2 fetcher
-# ignores it and fails with `failed to authenticate when downloading
-# repository`. setup-dev-env leaves the transport to the consumer, so
-# CARGO_NET_GIT_FETCH_WITH_CLI is set for every job below, as
+# The credential reaches the git CLI only; Cargo's built-in libgit2 fetcher
+# does not read it and fails with `failed to authenticate when downloading
+# repository`. So CARGO_NET_GIT_FETCH_WITH_CLI is set for every job below, as
 # codetracer-native-backend's own workflows set it.
 env:
   CARGO_NET_GIT_FETCH_WITH_CLI: "true"
@@ -53,16 +43,11 @@ jobs:
     # flake via dev-exec — the old actions/setup-node + extractions/setup-just
     # steps downloaded FHS-dynamically-linked binaries that do not run on NixOS.
     runs-on: [self-hosted, linux, x64]
+    # Read-only: setup-dev-env refuses a token that can write.
+    permissions:
+      contents: read
 
     steps:
-      - name: Generate CI token
-        id: app-token
-        uses: actions/create-github-app-token@v1
-        with:
-          app-id: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
-          private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
-          owner: metacraft-labs
-
       - name: Check out repository
         uses: actions/checkout@v4
 
@@ -70,12 +55,10 @@ jobs:
         uses: metacraft-labs/metacraft-github-actions/setup-dev-env@dev
         with:
           env-flavor: nix
-          gh-token: ${{ steps.app-token.outputs.token }}
-          # Keeps the Nix GitHub credential valid past the token's one-hour
-          # lifetime: a job-scoped broker re-mints it while setup and the
-          # build run (setup-dev-env app-id / app-private-key).
-          app-id: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
-          app-private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
+          # This job reads this repository only; everything else it fetches is
+          # public. The job token, read-only, is enough.
+          gh-token: ${{ github.token }}
+          repositories: codetracer-vscode-extension
           substituters: ${{ vars.SUBSTITUTERS }}
           trusted-public-keys: ${{ vars.TRUSTED_PUBLIC_KEYS }}
           # The read credential for the private cache named in SUBSTITUTERS.
@@ -159,16 +142,11 @@ jobs:
   wdio-smoke:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, linux, x64]  # CIP-5: nix job (setup-dev-env) → eph-linux-x64
+    # Read-only: setup-dev-env refuses a token that can write.
+    permissions:
+      contents: read
 
     steps:
-      - name: Generate CI token
-        id: app-token
-        uses: actions/create-github-app-token@v1
-        with:
-          app-id: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
-          private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
-          owner: metacraft-labs
-
       - name: Checkout
         uses: actions/checkout@v4
 
@@ -179,12 +157,10 @@ jobs:
         uses: metacraft-labs/metacraft-github-actions/setup-dev-env@dev
         with:
           env-flavor: nix
-          gh-token: ${{ steps.app-token.outputs.token }}
-          # Keeps the Nix GitHub credential valid past the token's one-hour
-          # lifetime: a job-scoped broker re-mints it while setup and the
-          # build run (setup-dev-env app-id / app-private-key).
-          app-id: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
-          app-private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
+          # This job reads this repository only; everything else it fetches is
+          # public. The job token, read-only, is enough.
+          gh-token: ${{ github.token }}
+          repositories: codetracer-vscode-extension
           substituters: ${{ vars.SUBSTITUTERS }}
           trusted-public-keys: ${{ vars.TRUSTED_PUBLIC_KEYS }}
           # Read credential for the private cache; see the build job.
@@ -247,11 +223,15 @@ jobs:
     steps:
       - name: Generate CI token
         id: app-token
-        uses: actions/create-github-app-token@v1
+        # For the two setup-reprobuild steps, which read public repositories.
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
         with:
           app-id: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
           private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
           owner: metacraft-labs
+          repositories: |
+            reprobuild
+          permission-contents: read
 
       - name: Checkout
         uses: actions/checkout@v4
@@ -273,12 +253,48 @@ jobs:
         uses: metacraft-labs/metacraft-github-actions/setup-dev-env@dev
         with:
           env-flavor: nix
-          gh-token: ${{ steps.app-token.outputs.token }}
-          # Keeps the Nix GitHub credential valid past the token's one-hour
-          # lifetime: a job-scoped broker re-mints it while setup and the
-          # build run (setup-dev-env app-id / app-private-key).
+          # The siblings below, codetracer-rr (a submodule of
+          # codetracer-native-backend) and this repository. The action mints a
+          # read-only token for these alone, uses it in its own steps and
+          # revokes it.
           app-id: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
           app-private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
+          repositories: |
+            codetracer
+            codetracer-beam-recorder
+            codetracer-cairo-recorder
+            codetracer-cardano-recorder
+            codetracer-circom-recorder
+            codetracer-evm-recorder
+            codetracer-flow-recorder
+            codetracer-fuel-recorder
+            codetracer-js-recorder
+            codetracer-leo-recorder
+            codetracer-miden-recorder
+            codetracer-move-recorder
+            codetracer-native-backend
+            codetracer-native-recorder
+            codetracer-native-test-programs
+            codetracer-polkavm-recorder
+            codetracer-python-recorder
+            codetracer-rr
+            codetracer-ruby-recorder
+            codetracer-solana-recorder
+            codetracer-ton-recorder
+            codetracer-trace-format
+            codetracer-trace-format-nim
+            codetracer-visual-replay
+            codetracer-vscode-extension
+            codetracer-wasm-instrumenter
+            codetracer-wasm-recorder
+            io-mon
+            isonim
+            isonim-tui
+            nim-cli-spec
+            nim-everywhere
+            nim-shm-gset
+            nim-stackable-hooks
+            reprobuild-packages
           substituters: ${{ vars.SUBSTITUTERS }}
           trusted-public-keys: ${{ vars.TRUSTED_PUBLIC_KEYS }}
           # Read credential for the private cache; see the build job.
@@ -455,27 +471,24 @@ jobs:
             --reset --into="$siblings_root"
 
       - name: Build codetracer (ct + db-backend binaries)
-        run: |
-          cd ../codetracer
-          # codetracer-trace-format is a locked flake input of codetracer's
-          # own. It is no longer a submodule (codetracer e901eb6c8 moved it to
-          # a sibling repo), so the former
-          # `--override-input codetracer-trace-format path:./libs/codetracer-trace-format`
-          # names a path that does not exist and fails the evaluation.
-          nix build -L ".?submodules=1#codetracer"
-          nix build -L ".?submodules=1#db-backend" -o result-db-backend
-
-      # The codetracer build above takes over two hours, far past the
-      # one-hour life of the Git credential the job started with (see
-      # "GITHUB CREDENTIALS" at the top of this file). Re-mint it before the
-      # recorder builds; the native backend's lldb-sys.rs fetch failed with
-      # "could not read Username for 'https://github.com'" 2 h 22 min after
-      # the token was minted (run 44688110742).
-      - name: Refresh build authentication
+        # codetracer's db-backend package copies the source of
+        # codetracer-native-recorder, a private input of its flake. The
+        # token exists for this command alone.
         uses: metacraft-labs/metacraft-github-actions/refresh-build-auth@dev
         with:
           app-id: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
           private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
+          repositories: |
+            codetracer-native-recorder
+          run: |
+            cd ../codetracer
+            # codetracer-trace-format is a locked flake input of codetracer's
+            # own. It is no longer a submodule (codetracer e901eb6c8 moved it to
+            # a sibling repo), so the former
+            # `--override-input codetracer-trace-format path:./libs/codetracer-trace-format`
+            # names a path that does not exist and fails the evaluation.
+            nix build -L ".?submodules=1#codetracer"
+            nix build -L ".?submodules=1#db-backend" -o result-db-backend
 
       # Build recorder components that ct needs to record traces for each
       # language family.  These are separate repos (restored as siblings above)
@@ -631,65 +644,83 @@ jobs:
       # alone recorded without ct-mcr or the Python recorder (run 44865999648).
       #
       # The two longest builds that fetch over Git, ct-mcr and
-      # ct-native-replay, run first, each in a step of its own right after a
-      # refresh (`just prepare-wdio-ct-mcr` / `prepare-wdio-native-replay`
+      # ct-native-replay, run first, each in a step of its own with a token of
+      # its own (`just prepare-wdio-ct-mcr` / `prepare-wdio-native-replay`
       # build exactly what prepare-wdio-traces would, which then finds them
       # built). Run 45139083018 did all of it in one step and reached
-      # ct-mcr's lldb-sys.rs fetch 1 h 41 min after the last refresh. The dev
+      # ct-mcr's lldb-sys.rs fetch 1 h 41 min after the last token. The dev
       # shell is realised in a step of its own first: that took 23 minutes in
-      # the same run, and fetches only through Nix, whose credential the
-      # broker keeps live.
+      # the same run.
       - name: Realise the native backend's dev shell
-        run: |
-          cd ../codetracer-native-backend
-          nix develop ".?submodules=1" --accept-flake-config -c true
-
-      - name: Refresh build authentication
-        # See "GITHUB CREDENTIALS" at the top of this file.
+        # The dev shell reads codetracer-rr. The token exists for this
+        # command alone.
         uses: metacraft-labs/metacraft-github-actions/refresh-build-auth@dev
         with:
           app-id: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
           private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
+          repositories: |
+            codetracer-rr
+          run: |
+            cd ../codetracer-native-backend
+            nix develop ".?submodules=1" --accept-flake-config -c true
 
       # About 30 minutes on a cold runner; its lldb-sys.rs fetch came 29
       # minutes in (run 45139083018), its nimble fetches after that.
       - name: Build the native recorder (ct-mcr)
-        run: |
-          cd ../codetracer-native-backend
-          nix develop ".?submodules=1" --accept-flake-config -c bash -c "
-            cd '$GITHUB_WORKSPACE'
-            just prepare-wdio-ct-mcr
-          "
-
-      - name: Refresh build authentication
-        # See "GITHUB CREDENTIALS" at the top of this file.
+        # The dev shells of the native backend and the recorder read
+        # codetracer-rr and codetracer-native-test-programs, and both builds
+        # read lldb-sys.rs. The token exists for this command alone.
         uses: metacraft-labs/metacraft-github-actions/refresh-build-auth@dev
         with:
           app-id: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
           private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
+          repositories: |
+            codetracer-native-test-programs
+            codetracer-rr
+            lldb-sys.rs
+          run: |
+            cd ../codetracer-native-backend
+            nix develop ".?submodules=1" --accept-flake-config -c bash -c "
+              cd '$GITHUB_WORKSPACE'
+              just prepare-wdio-ct-mcr
+            "
 
       - name: Build the native backend (ct-native-replay)
-        run: |
-          cd ../codetracer-native-backend
-          nix develop ".?submodules=1" --accept-flake-config -c bash -c "
-            cd '$GITHUB_WORKSPACE'
-            just prepare-wdio-native-replay
-          "
-
-      - name: Refresh build authentication
-        # See "GITHUB CREDENTIALS" at the top of this file.
+        # The native backend's dev shell reads codetracer-rr, and its
+        # Cargo.lock names lldb-sys.rs. The token exists for this command
+        # alone.
         uses: metacraft-labs/metacraft-github-actions/refresh-build-auth@dev
         with:
           app-id: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
           private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
+          repositories: |
+            codetracer-rr
+            lldb-sys.rs
+          run: |
+            cd ../codetracer-native-backend
+            nix develop ".?submodules=1" --accept-flake-config -c bash -c "
+              cd '$GITHUB_WORKSPACE'
+              just prepare-wdio-native-replay
+            "
 
       - name: Record test traces
-        run: |
-          cd ../codetracer-native-backend
-          nix develop ".?submodules=1" --accept-flake-config -c bash -c "
-            cd '$GITHUB_WORKSPACE'
-            just prepare-wdio-traces
-          "
+        # The dev shells of the native backend and the recorder read
+        # codetracer-rr and codetracer-native-test-programs, and both builds
+        # read lldb-sys.rs. The token exists for this command alone.
+        uses: metacraft-labs/metacraft-github-actions/refresh-build-auth@dev
+        with:
+          app-id: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
+          private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
+          repositories: |
+            codetracer-native-test-programs
+            codetracer-rr
+            lldb-sys.rs
+          run: |
+            cd ../codetracer-native-backend
+            nix develop ".?submodules=1" --accept-flake-config -c bash -c "
+              cd '$GITHUB_WORKSPACE'
+              just prepare-wdio-traces
+            "
 
       # Symlink rr, dlv, and gdb into COMBINED_BIN so ct-native-replay can
       # find them at replay time. The native-backend dev shell's shellHook
@@ -730,17 +761,6 @@ jobs:
           echo "COMBINED_BIN contents:"
           ls -la "$COMBINED_BIN"
 
-      # Each of the build and test phases below can fetch over Git (Nix
-      # git+https inputs of the recorders' flakes, Cargo and nimble
-      # dependencies), so each starts right after a refresh; see "GITHUB
-      # CREDENTIALS" at the top of this file.
-      - name: Refresh build authentication
-        # See "GITHUB CREDENTIALS" at the top of this file.
-        uses: metacraft-labs/metacraft-github-actions/refresh-build-auth@dev
-        with:
-          app-id: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
-          private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
-
       # The extension built from the codetracer sibling (CODETRACER_DIR,
       # default ../codetracer): its panel and host bundles, middleware, theme
       # and replay backend. The smoke suite then runs against that build and
@@ -757,72 +777,23 @@ jobs:
       # shell: an hour on a warm host, so they are prepared in three parts.
       # `just prepare-wdio-blockchain-fixtures` with no argument prepares all
       # of them (test-wdio-deep below depends on that and finds them done).
-      - name: Refresh build authentication
-        # See "GITHUB CREDENTIALS" at the top of this file.
-        uses: metacraft-labs/metacraft-github-actions/refresh-build-auth@dev
-        with:
-          app-id: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
-          private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
-
       - name: Prepare blockchain trace fixtures (MASM, Sway, Move, Solana)
         run: dev-exec just prepare-wdio-blockchain-fixtures masm sway move solana
-
-      - name: Refresh build authentication
-        # See "GITHUB CREDENTIALS" at the top of this file.
-        uses: metacraft-labs/metacraft-github-actions/refresh-build-auth@dev
-        with:
-          app-id: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
-          private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
 
       - name: Prepare blockchain trace fixtures (Aiken, Cadence, Cairo, Circom)
         run: dev-exec just prepare-wdio-blockchain-fixtures aiken cadence cairo circom
 
-      - name: Refresh build authentication
-        # See "GITHUB CREDENTIALS" at the top of this file.
-        uses: metacraft-labs/metacraft-github-actions/refresh-build-auth@dev
-        with:
-          app-id: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
-          private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
-
       - name: Prepare blockchain trace fixtures (Leo, PolkaVM, Solidity, Tolk, Stylus)
         run: dev-exec just prepare-wdio-blockchain-fixtures leo polkavm solidity tolk stylus
-
-      - name: Refresh build authentication
-        # See "GITHUB CREDENTIALS" at the top of this file.
-        uses: metacraft-labs/metacraft-github-actions/refresh-build-auth@dev
-        with:
-          app-id: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
-          private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
 
       - name: Verify value-origin fixture prerequisites
         run: dev-exec just prepare-wdio-value-origin-fixtures
 
-      - name: Refresh build authentication
-        # See "GITHUB CREDENTIALS" at the top of this file.
-        uses: metacraft-labs/metacraft-github-actions/refresh-build-auth@dev
-        with:
-          app-id: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
-          private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
-
       - name: Run per-language smoke tests
         run: dev-exec just test-wdio-smoke-langs
 
-      - name: Refresh build authentication
-        # See "GITHUB CREDENTIALS" at the top of this file.
-        uses: metacraft-labs/metacraft-github-actions/refresh-build-auth@dev
-        with:
-          app-id: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
-          private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
-
       - name: Run deep integration tests
         run: dev-exec just test-wdio-deep
-
-      - name: Refresh build authentication
-        # See "GITHUB CREDENTIALS" at the top of this file.
-        uses: metacraft-labs/metacraft-github-actions/refresh-build-auth@dev
-        with:
-          app-id: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
-          private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
 
       - name: Run value-origin integration tests
         run: dev-exec just test-wdio-value-origin
